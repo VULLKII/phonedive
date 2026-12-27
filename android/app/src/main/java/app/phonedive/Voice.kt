@@ -200,7 +200,7 @@ class Voice(private val context: Context, private val prefs: Prefs, private val 
 
     private fun create() {
         runCatching { recognizer?.destroy() }
-        recognizer = if (onDevice && SpeechRecognizer.isOnDeviceRecognitionAvailable(context))
+        recognizer = if (onDevice && Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(context))
             SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
         else SpeechRecognizer.createSpeechRecognizer(context)
         recognizer!!.setRecognitionListener(recognition)
@@ -447,7 +447,7 @@ class Voice(private val context: Context, private val prefs: Prefs, private val 
                 SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE,
                 SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> {
                     if (onDevice) {
-                        runCatching { recognizer?.triggerModelDownload(intent()) }
+                        if (Build.VERSION.SDK_INT >= 33) runCatching { recognizer?.triggerModelDownload(intent()) }
                         onDevice = false
                         if (wanted) restart(100, recreate = true)
                     } else if (singleShot) stop() else if (wanted) restart(900, recreate = true)

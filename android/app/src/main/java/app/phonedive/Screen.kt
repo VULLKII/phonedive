@@ -348,6 +348,8 @@ class Screen(private val svc: AgentService) {
             }
         }
         if (bmp == null) {
+            // Android 11 allows one picture each second. Wait before PhoneDive's own panel is hidden.
+            if (Build.VERSION.SDK_INT < 31) delay((lastShotAt + 1050 - SystemClock.uptimeMillis()).coerceAtLeast(0))
             bmp = svc.overlay.hiddenWhile {
                 withTimeoutOrNull(timeoutMs) { shot() }
                     ?: if (retryOnNull) { delay(340); withTimeoutOrNull(timeoutMs) { shot() } } else null
@@ -414,7 +416,10 @@ class Screen(private val svc: AgentService) {
         })
     }
 
+    @Volatile private var lastShotAt = 0L
+
     private suspend fun shot(): Bitmap? = suspendCancellableCoroutine { cont ->
+        lastShotAt = SystemClock.uptimeMillis()
         svc.takeScreenshot(Display.DEFAULT_DISPLAY, svc.mainExecutor, object : AccessibilityService.TakeScreenshotCallback {
             override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
                 val buffer = result.hardwareBuffer

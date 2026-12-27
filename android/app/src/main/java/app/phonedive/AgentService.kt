@@ -1,5 +1,6 @@
 package app.phonedive
 
+import androidx.annotation.RequiresApi
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.InputMethod
 import android.content.BroadcastReceiver
@@ -153,6 +154,7 @@ class AgentService : AccessibilityService(), Voice.Listener {
     }
 
     /** Enables Android 13+ direct AccessibilityInputConnection & tracks EditorBinding for tree-less editors (Joyride pattern). */
+    @RequiresApi(33)
     override fun onCreateInputMethod(): InputMethod = object : InputMethod(this) {
         override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
             super.onStartInput(attribute, restarting)
@@ -248,6 +250,12 @@ class AgentService : AccessibilityService(), Voice.Listener {
                     agent.onScreenMutated()
                     scheduleBackgroundTreeRefresh()
                 }
+            }
+            // Android 13 and later report a new input through onStartInput.
+            AccessibilityEvent.TYPE_VIEW_FOCUSED -> if (Build.VERSION.SDK_INT < 33) {
+                contentSerial++
+                if (::screen.isInitialized) screen.invalidateCache()
+                if (sessionOn) agent.onScreenMutated()
             }
             AccessibilityEvent.TYPE_VIEW_CLICKED -> {
                 if (memory.isRecording) {
@@ -541,6 +549,22 @@ class AgentService : AccessibilityService(), Voice.Listener {
                 "start" -> startSession(listenNow = false)
                 "listen" -> startSession(listenNow = true)
                 "end" -> endSession("debug", intent.getStringExtra("notice"))
+            }
+            // Runs one device command, such as: key "backspace". It needs no AI account.
+            intent.getStringExtra("cmd")?.let { line ->
+                scope.launch {
+                    val cmd = Grammar.parse(line)
+                    val result = cmd?.let { executor.run(it, screen.tree(forceFresh = true)) }
+                    L.i(TAG, "cmd [$line] -> ${result?.let { "${it.ok}: ${it.note}" } ?: "not a command"}")
+                }
+            }
+            // Takes two pictures in a row, because old Android versions limit how often that works.
+            if (intent.getBooleanExtra("shots", false)) scope.launch {
+                repeat(2) {
+                    val t0 = SystemClock.uptimeMillis()
+                    val image = screen.captureClean()
+                    L.i(TAG, "shot ${it + 1}: ${image?.length ?: 0} chars in ${SystemClock.uptimeMillis() - t0} ms")
+                }
             }
             if (intent.getBooleanExtra("dump", false)) scope.launch {
                 val t0 = SystemClock.uptimeMillis()

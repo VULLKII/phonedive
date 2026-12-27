@@ -257,7 +257,7 @@ enum class AccessGuide {
  * The app cannot read if the user has allowed it already (Android keeps that state private).
  */
 object RestrictedSettings {
-    fun mayBlock(context: Context): Boolean = runCatching {
+    fun mayBlock(context: Context): Boolean = Build.VERSION.SDK_INT >= 33 && runCatching {
         blockedSource(context.packageManager.getInstallSourceInfo(context.packageName).packageSource)
     }.getOrDefault(false)
 

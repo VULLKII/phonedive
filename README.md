@@ -6,7 +6,7 @@
     <a href="https://github.com/tamtom/phonedive/actions/workflows/build-apk.yml"><img src="https://img.shields.io/github/actions/workflow/status/tamtom/phonedive/build-apk.yml?branch=main&label=Android%20Build&style=for-the-badge" alt="Android Build Status" /></a>
   </p>
   <p>
-    <img src="https://img.shields.io/badge/Android-13%E2%80%9316%20(Kotlin)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android" />
+    <img src="https://img.shields.io/badge/Android-11%E2%80%9316%20(Kotlin)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android" />
     <img src="https://img.shields.io/badge/iOS-27%20(Swift%206%20%2B%20Rust)-007AFF?style=flat-square&logo=apple&logoColor=white" alt="iOS" />
     <img src="https://img.shields.io/badge/AI%20Providers-8%20Built--in-3B82F6?style=flat-square" alt="8 Providers" />
     <img src="https://img.shields.io/badge/Voice%20Languages-18%2B%20%26%20Custom-06B6D4?style=flat-square" alt="Languages" />
@@ -60,7 +60,7 @@
 
 ## Quick Start
 
-### Android (Android 13–16 / API 33–36)
+### Android (Android 11–16 / API 30–36)
 
 #### Option A: Download Prebuilt APK
 1. Open **[Latest Release](https://github.com/tamtom/phonedive/releases/latest)** on your Android phone and install `PhoneDive.apk`.

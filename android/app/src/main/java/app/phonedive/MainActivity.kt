@@ -1,5 +1,6 @@
 package app.phonedive
 
+import androidx.annotation.RequiresApi
 import java.util.Locale
 import android.Manifest
 import android.app.Activity
@@ -80,7 +81,9 @@ class MainActivity : Activity() {
     private var checkingKey = false
     private lateinit var faultCardBox: LinearLayout
     private lateinit var pageScroll: ScrollView
-    private val settingsBackCallback = OnBackInvokedCallback { setSettingsVisible(false) }
+    /** Android 13 and later. Older versions call [onBackPressed]. */
+    @get:RequiresApi(33)
+    private val settingsBackCallback by lazy { OnBackInvokedCallback { setSettingsVisible(false) } }
     private var backCallbackRegistered = false
     private lateinit var shortcutTipBox: LinearLayout
     private lateinit var startButton: Button
@@ -431,11 +434,13 @@ class MainActivity : Activity() {
         voiceCard.addView(switchRow(getString(R.string.switch_volume_ptt), prefs.volumePtt) { prefs.volumePtt = it })
         voiceCard.addView(switchRow(getString(R.string.switch_quiet_after_actions), prefs.quietAfterActions) { prefs.quietAfterActions = it })
         voiceCard.addView(mutedText(getString(R.string.hint_quiet_after_actions)), lp(bottom = 8))
-        voiceCard.addView(switchRow(getString(R.string.switch_native_aec), prefs.nativeAecEnabled) {
-            prefs.nativeAecEnabled = it
-            AgentService.instance?.applySettings()
-        })
-        voiceCard.addView(mutedText(getString(R.string.hint_native_aec)), lp(bottom = 8))
+        if (Build.VERSION.SDK_INT >= 33) {
+            voiceCard.addView(switchRow(getString(R.string.switch_native_aec), prefs.nativeAecEnabled) {
+                prefs.nativeAecEnabled = it
+                AgentService.instance?.applySettings()
+            })
+            voiceCard.addView(mutedText(getString(R.string.hint_native_aec)), lp(bottom = 8))
+        }
         voiceCard.addView(switchRow(getString(R.string.switch_quiet_auto_end), prefs.quietAutoEnd) { prefs.quietAutoEnd = it })
         voiceCard.addView(mutedText(getString(R.string.hint_quiet_auto_end)), lp(bottom = 8))
         voiceCard.addView(switchRow(getString(R.string.switch_yolo_mode), prefs.yoloMode) {
@@ -588,7 +593,9 @@ class MainActivity : Activity() {
         settingsPage.visibility = if (show) View.VISIBLE else View.GONE
         settingsToggleBtn.visibility = if (show) View.GONE else View.VISIBLE
         settingsDoneBtn.visibility = if (show) View.VISIBLE else View.GONE
-        if (show && !backCallbackRegistered) {
+        if (Build.VERSION.SDK_INT < 33) {
+            // onBackPressed closes the settings.
+        } else if (show && !backCallbackRegistered) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(
                 OnBackInvokedDispatcher.PRIORITY_DEFAULT,
                 settingsBackCallback,
@@ -768,7 +775,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        if (backCallbackRegistered) {
+        if (Build.VERSION.SDK_INT >= 33 && backCallbackRegistered) {
             onBackInvokedDispatcher.unregisterOnBackInvokedCallback(settingsBackCallback)
             backCallbackRegistered = false
         }
@@ -1239,6 +1246,10 @@ class MainActivity : Activity() {
 
     /** Android asks the user, then adds the tile. The tip goes away when the tile is there. */
     private fun addQuickSettingsTile() {
+        if (Build.VERSION.SDK_INT < 33) {
+            Toast.makeText(this, R.string.shortcut_tip_desc, Toast.LENGTH_LONG).show()
+            return
+        }
         val bar = getSystemService(StatusBarManager::class.java) ?: return
         bar.requestAddTileService(
             ComponentName(this, StartTile::class.java),

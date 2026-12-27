@@ -29,7 +29,7 @@ class Outcome(val ok: Boolean, val note: String)
 
 /**
  * Turns device commands into Android input with:
- * - Android 13+ AccessibilityInputConnection (commitText, IME_ACTION_SEARCH/GO/NEXT, key chords)
+ * - Android 13+ AccessibilityInputConnection (commitText, IME_ACTION_SEARCH/GO/NEXT, key chords), NodeKeys below 13
  * - Region-aware safe swipe routing (avoids keyboard, overlays, SeekBars)
  * - Continuous drag gestures & pre-dispatch target recheck
  * - Compound "open App -> tap/point Label" verified locally without a 2nd LLM turn
@@ -37,6 +37,10 @@ class Outcome(val ok: Boolean, val note: String)
  */
 class Executor(private val svc: AgentService) {
     private var lastGestureEnd = 0L
+    /** The field that PhoneDive changed last and its earlier text, for undo on Android 11 and 12. */
+    private var lastEdit: Pair<AccessibilityNodeInfo, FieldText>? = null
+    /** Where PhoneDive left the caret, for the rich web editors that always report it at the start. */
+    private var lastCaret: Pair<AccessibilityNodeInfo, FieldText>? = null
 
     fun isPasswordInput(type: Int, vararg fieldCues: CharSequence?): Boolean =
         EditorSecurity.isSensitiveInputType(type, *fieldCues)
@@ -304,13 +308,16 @@ class Executor(private val svc: AgentService) {
         if (!allowSensitive && fallbackSensitive) {
             return Outcome(false, "refused to type into password field without explicit approval")
         }
-        val existingText = if (node.isShowingHintText) "" else node.text?.toString().orEmpty()
+        // A password field shows dots in place of its text, so the dots must not be typed back.
+        val existingText = if (node.isShowingHintText || (node.isPassword && Build.VERSION.SDK_INT < 33)) "" else node.text?.toString().orEmpty()
+        val caret = readField(node)
         val (finalText, caretPos) = if (!shouldReplace && existingText.isNotEmpty()) {
-            EditorSecurity.spliceText(existingText, node.textSelectionStart, node.textSelectionEnd, text)
+            EditorSecurity.spliceText(existingText, caret.start, caret.end, text)
                 ?: ((existingText + text) to (existingText.length + text.length))
         } else {
             text to text.length
         }
+        rememberEdit(node)
         val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, finalText) }
         val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         if (ok) {
@@ -319,12 +326,23 @@ class Executor(private val svc: AgentService) {
                 putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, caretPos)
             }
             node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, end)
+            rememberCaret(node, FieldText(finalText, caretPos, caretPos))
             val r = Rect().also(node::getBoundsInScreen)
             svc.overlay.cursorTo(r.exactCenterX(), r.exactCenterY(), press = false)
             if (shouldSubmit) {
                 delay(100)
                 val sub = enter()
                 return Outcome(true, "typed and ${sub.note}")
+            }
+        }
+        if (!ok && Build.VERSION.SDK_INT < 33) {
+            if (shouldReplace) NodeKeys.select(node, 0, existingText.length)
+            if (setClipboard(text).ok && node.performAction(AccessibilityNodeInfo.ACTION_PASTE)) {
+                if (shouldSubmit) {
+                    delay(100)
+                    return Outcome(true, "pasted and ${enter().note}")
+                }
+                return Outcome(true, "pasted")
             }
         }
         return Outcome(ok, if (ok) (if (shouldReplace) "replaced" else "typed") else "the field refused the text")
@@ -385,12 +403,66 @@ class Executor(private val svc: AgentService) {
         if (k == "clear" || k == "clear_all") {
             val node = focusedField()
             if (node != null) {
+                rememberEdit(node)
                 val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "") }
                 if (node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return Outcome(true, "cleared field")
             }
         }
         if (k == "enter" || k == "search" || k == "go") return enter()
+        if (Build.VERSION.SDK_INT < 33) return nodeKey(k)
         return Outcome(false, "no active keyboard connection for key \"$k\"")
+    }
+
+    private fun rememberEdit(node: AccessibilityNodeInfo) {
+        lastEdit = if (node.isPassword) null else node to NodeKeys.read(node)
+    }
+
+    private fun rememberCaret(node: AccessibilityNodeInfo, field: FieldText) {
+        lastCaret = if (node.isPassword || Build.VERSION.SDK_INT >= 33) null else node to field
+    }
+
+    private fun readField(node: AccessibilityNodeInfo): FieldText {
+        val now = NodeKeys.read(node)
+        val left = lastCaret?.takeIf { it.first == node }?.second ?: return now
+        return if (now.start <= 0 && now.end <= 0 && now.text == left.text) left else now
+    }
+
+    /** The keys of [sendKey] on Android 11 and 12. */
+    private suspend fun nodeKey(k: String): Outcome {
+        if (k == "return") return enter()
+        val node = focusedField() ?: return Outcome(false, "no text field is focused; tap a field first")
+        node.refresh()
+        fun outcome(ok: Boolean, note: String) = Outcome(ok, if (ok) note else "key \"$k\" failed in this field")
+        when (k) {
+            "copy", "ctrl+c" -> return outcome(node.performAction(AccessibilityNodeInfo.ACTION_COPY), "copied")
+            "cut", "ctrl+x" -> { rememberEdit(node); return outcome(node.performAction(AccessibilityNodeInfo.ACTION_CUT), "cut") }
+            "paste", "ctrl+v" -> { rememberEdit(node); return outcome(node.performAction(AccessibilityNodeInfo.ACTION_PASTE), "pasted") }
+            "undo", "ctrl+z" -> {
+                val before = lastEdit?.takeIf { it.first == node }?.second
+                    ?: return Outcome(false, "nothing to undo in this field")
+                lastEdit = null
+                val ok = NodeKeys.setText(node, before.text)
+                if (ok) NodeKeys.select(node, before.start.coerceIn(0, before.text.length), before.end.coerceIn(0, before.text.length))
+                return outcome(ok, "undid the last change")
+            }
+            "up", "down" -> return outcome(NodeKeys.moveLine(node, up = k == "up"), "pressed $k")
+            "tab", "next" -> return if (NodeKeys.focusNext(svc.rootInActiveWindow, node)) Outcome(true, "next field")
+                else Outcome(false, "there is no next field on this screen")
+            "done" -> return if (!NodeKeys.keyboardOpen(svc.windows)) Outcome(true, "keyboard already closed")
+                else global(AccessibilityService.GLOBAL_ACTION_BACK, "hid keyboard")
+        }
+        val field = readField(node)
+        val next = NodeKeys.edit(field, k)
+            ?: return Outcome(false, "key \"$k\" needs Android 13 or later")
+        if (next.text != field.text) {
+            // The text of a password field is only dots here.
+            if (node.isPassword) return Outcome(false, "can't edit part of a password; use replace")
+            rememberEdit(node)
+            if (!NodeKeys.setText(node, next.text)) return outcome(false, "")
+        }
+        val moved = NodeKeys.select(node, next.start, next.end)
+        rememberCaret(node, next)
+        return outcome(moved || next.text != field.text, "pressed $k")
     }
 
     private fun editableInside(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
@@ -403,17 +475,14 @@ class Executor(private val svc: AgentService) {
         val until = SystemClock.uptimeMillis() + 900
         while (true) {
             svc.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let { if (it.isEditable) return it }
+            // Chrome does not report a focused web field to findFocus. The field itself knows.
+            if (Build.VERSION.SDK_INT < 33) {
+                NodeKeys.editable(svc.rootInActiveWindow).firstOrNull { it.isFocused }?.let { return it }
+            }
             if (SystemClock.uptimeMillis() > until) break
             delay(50)
         }
-        val fields = ArrayList<AccessibilityNodeInfo>()
-        fun walk(n: AccessibilityNodeInfo?, depth: Int) {
-            if (n == null || depth > 40 || fields.size > 1) return
-            if (n.isEditable && n.isVisibleToUser) fields += n
-            for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
-        }
-        walk(svc.rootInActiveWindow, 0)
-        return fields.singleOrNull()
+        return NodeKeys.editable(svc.rootInActiveWindow, maxDepth = 40).singleOrNull()
     }
 
     /** Submits search/go/next/enter using Android 13+ InputConnection first, then ACTION_IME_ENTER fallback. */
@@ -435,7 +504,13 @@ class Executor(private val svc: AgentService) {
             }
         }
         val node = focusedField() ?: return Outcome(false, "no focused field for enter")
-        val ok = node.performAction(AccessibilityAction.ACTION_IME_ENTER.id)
+        var ok = node.performAction(AccessibilityAction.ACTION_IME_ENTER.id)
+        if (!ok && Build.VERSION.SDK_INT < 33) {
+            NodeKeys.enterKey(svc.windows)?.let { key ->
+                ok = send(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(
+                    Path().apply { moveTo(key.exactCenterX(), key.exactCenterY()) }, 0, 45)).build())
+            }
+        }
         return Outcome(ok, if (ok) "pressed enter" else "enter failed")
     }
 

@@ -1,5 +1,6 @@
 package app.phonedive
 
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -1354,7 +1355,7 @@ object Safety {
                 val field = cmd.ref?.let { obs.element(it) }
                     ?: cmd.word?.takeIf { it.isNotBlank() }?.let { obs.findByLabel(it) }
                     ?: obs.elements.firstOrNull { it.editable && "focused" in it.flags }
-                val imeInfo = svc.inputMethod?.currentInputEditorInfo
+                val imeInfo = if (Build.VERSION.SDK_INT >= 33) svc.inputMethod?.currentInputEditorInfo else null
                 val binding = svc.editorBinding
                 val imeSensitive = (imeInfo != null && EditorSecurity.isSensitiveInputType(
                     imeInfo.inputType,
