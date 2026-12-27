@@ -365,10 +365,10 @@ struct PairingSheet: View {
                 .font(.caption)
                 .foregroundStyle(muted)
                 .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 10) {
                 if fault.fix == .openSettings {
                     primaryButton(t("setup.open_settings"), systemImage: "gearshape.fill") { openDeveloperMode() }
-                } else if fault.fix == .prepareDDI && !c.preparingDDI {
+                } else if fault.fix == .prepareDDI && !c.preparingDDI && !c.needsDDIPreparation {
                     primaryButton(t("ddi.prepare_btn"), systemImage: "arrow.down.circle.fill") {
                         Task { _ = await c.prepareDeveloperImage() }
                     }
