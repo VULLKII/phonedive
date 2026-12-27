@@ -1053,6 +1053,38 @@ struct CanvasDrawingTests {
         #expect(away.step(active: true, covered: false, at: 6.3) == .ready)
     }
 
+    @Test("Old secrets are cleared one time on a new install and never on an update")
+    func freshInstallChecks() throws {
+        func folder() throws -> (documents: URL, support: URL) {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let documents = root.appendingPathComponent("Documents")
+            try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+            return (documents, root.appendingPathComponent("Support"))
+        }
+        func clears(_ at: (documents: URL, support: URL)) -> Int {
+            var count = 0
+            FreshInstall.run(documents: at.documents, support: at.support) { count += 1 }
+            return count
+        }
+        let new = try folder()
+        #expect(clears(new) == 1)
+        #expect(clears(new) == 0)
+
+        for log in ["phonedive.log", "phonedive.prev.log"] {
+            let updated = try folder()
+            try Data().write(to: updated.documents.appendingPathComponent(log))
+            #expect(clears(updated) == 0)
+            // The log can be gone later. The marker still protects the user.
+            try FileManager.default.removeItem(at: updated.documents.appendingPathComponent(log))
+            #expect(clears(updated) == 0)
+        }
+
+        // The marker cannot be saved, so nothing is cleared.
+        let blocked = try folder()
+        try Data().write(to: blocked.support)
+        #expect(clears(blocked) == 0)
+    }
+
     @Test("Session faults are found in the Arabic messages too")
     func arabicSessionFaults() {
         func code(_ message: String) -> Int { DiagnosticFault.classifySession(provider: "Skydive", message: message).code }

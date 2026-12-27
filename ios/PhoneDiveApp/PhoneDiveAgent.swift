@@ -95,6 +95,7 @@ final class PhoneDiveAgent {
     @ObservationIgnored private var lockObserver: NSObjectProtocol?
 
     init() {
+        FreshInstall.clearOldSecrets()
         let p = PhoneDivePrefs()
         self.prefs = p
         self.controller.uiTreeEnabled = p.uiTreeEnabled
