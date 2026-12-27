@@ -23,7 +23,8 @@
   const root = document.documentElement, ua = navigator.userAgent, hash = location.hash.slice(1);
   const wanted = /^(android|iphone)$/.test(hash) ? hash : /^pd-[1-5]\d$/.test(hash) || /iPhone|iPad|iPod/.test(ua) ? 'iphone' : 'android';
   root.dataset.os = wanted === 'iphone' ? 'ios' : 'android';
-  if (/^ar\b/i.test(navigator.language)) { root.lang = 'ar'; root.dir = 'rtl'; }
+  const asked = new URLSearchParams(location.search).get('lang');
+  if (asked ? asked === 'ar' : /^ar\b/i.test(navigator.language)) { root.lang = 'ar'; root.dir = 'rtl'; }
 })();
 </script>
 <style>
