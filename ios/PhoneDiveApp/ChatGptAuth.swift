@@ -78,16 +78,21 @@ final class ChatGptAuth: NSObject, ASWebAuthenticationPresentationContextProvidi
         guard let url = comps.url else { throw PlannerError(L10n.t("auth.no_url")) }
 
         // Present Safari sheet while listening on 127.0.0.1
-        let authSession = ASWebAuthenticationSession(url: url, callbackURLScheme: "phonedive") { _, _ in }
+        let authSession = ASWebAuthenticationSession(url: url, callbackURLScheme: "phonedive") { _, error in
+            // The callback comes to the local server, so this runs only when the page closes or cannot open.
+            let closed = (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin
+            server.stopWaiting(closed ? CancellationError() : PlannerError(L10n.t("auth.cancelled")))
+        }
         authSession.presentationContextProvider = self
         authSession.prefersEphemeralWebBrowserSession = newAccount
         activeSession = authSession
-        authSession.start()
+        let shown = authSession.start()
         defer {
             authSession.cancel()
             activeSession = nil
         }
 
+        guard shown else { throw PlannerError(L10n.t("auth.cancelled")) }
         let params = try await server.waitForCallback(expectedState: state, timeoutSeconds: 150)
         guard let code = params["code"], !code.isEmpty else {
             throw PlannerError(L10n.t("auth.cancelled"))
@@ -345,21 +350,42 @@ private final class LoopbackCallbackServer: @unchecked Sendable {
         }
     }
 
+    /// The page closed before `waitForCallback` started.
+    private var stopped: (any Error)?
+
+    /// Ends the wait when the owner closes the page. After the answer arrived, it does nothing.
+    func stopWaiting(_ error: any Error) {
+        queue.async {
+            guard let waiting = self.continuation else {
+                self.stopped = error
+                return
+            }
+            self.continuation = nil
+            waiting.resume(throwing: error)
+        }
+    }
+
     func waitForCallback(expectedState: String, timeoutSeconds: Int) async throws -> [String: String] {
-        try await withCheckedThrowingContinuation { cont in
-            queue.async {
-                self.continuation = cont
-                self.queue.asyncAfter(deadline: .now() + .seconds(timeoutSeconds)) {
-                    if let c = self.continuation {
-                        self.continuation = nil
-                        c.resume(throwing: PlannerError(L10n.t("auth.timeout")))
-                    }
-                }
-            }
-        }.filter { _ in true }.also { params in
-            if params["state"] != expectedState || params["error"] != nil {
-                throw PlannerError(params["error_description"] ?? params["error"] ?? L10n.t("auth.state_mismatch"))
-            }
+        let params: [String: String] = try await withCheckedThrowingContinuation { cont in
+            queue.async { self.wait(cont, timeoutSeconds: timeoutSeconds) }
+        }
+        if params["state"] != expectedState || params["error"] != nil {
+            throw PlannerError(params["error_description"] ?? params["error"] ?? L10n.t("auth.state_mismatch"))
+        }
+        return params
+    }
+
+    /// Runs on `queue`.
+    private func wait(_ cont: CheckedContinuation<[String: String], any Error>, timeoutSeconds: Int) {
+        if let stopped {
+            cont.resume(throwing: stopped)
+            return
+        }
+        continuation = cont
+        queue.asyncAfter(deadline: .now() + .seconds(timeoutSeconds)) {
+            guard let waiting = self.continuation else { return }
+            self.continuation = nil
+            waiting.resume(throwing: PlannerError(L10n.t("auth.timeout")))
         }
     }
 
@@ -381,7 +407,7 @@ private final class LoopbackCallbackServer: @unchecked Sendable {
             for item in comps?.queryItems ?? [] {
                 params[item.name] = item.value ?? ""
             }
-            let html = "<html><body style='background:#090C12;color:#fff;font-family:-apple-system,sans-serif;text-align:center;padding:60px'><h2>PhoneDive connected!</h2><p>You can return to PhoneDive now.</p></body></html>"
+            let html = "<html><body style='background:#090C12;color:#fff;font-family:-apple-system,sans-serif;text-align:center;padding:60px'><h2>You can return to PhoneDive now.</h2></body></html>"
             let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: \(html.utf8.count)\r\n\r\n\(html)"
             conn.send(content: Data(resp.utf8), completion: .contentProcessed { _ in conn.cancel() })
             if let cont = self.continuation {
@@ -394,12 +420,5 @@ private final class LoopbackCallbackServer: @unchecked Sendable {
     func stop() {
         listener?.cancel()
         listener = nil
-    }
-}
-
-private extension Dictionary {
-    func also(_ block: (Self) throws -> Void) rethrows -> Self {
-        try block(self)
-        return self
     }
 }

@@ -126,7 +126,9 @@ struct ContentView: View {
         .task { await updates.check() }
         .onChange(of: agent.controller.isReady, initial: true) { _, ready in
             if ready { agent.checkedDevice = agent.controller.reachableDevice?.id.rawValue }
-            else if agent.controller.lastFault != nil { agent.checkedDevice = nil }
+        }
+        .onChange(of: agent.controller.lastFault) { _, fault in
+            if fault?.undoesSetup == true { agent.checkedDevice = nil }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .background && agent.bootDeferred { Task { await agent.boot() } }
@@ -217,8 +219,10 @@ struct ContentView: View {
         }
         #endif
         let c = agent.controller
-        let checked = c.isReady || (c.lastFault == nil && c.lastError == nil &&
-            c.reachableDevice?.id.rawValue == agent.checkedDevice && agent.checkedDevice != nil)
+        // A failed connection does not undo a finished setup. Only a lost pairing or a missing part of iOS does.
+        // Until the saved iPhone is loaded, trust the last check, or the first setup shows for a moment.
+        let checked = c.isReady || (c.lastFault?.undoesSetup != true && agent.checkedDevice != nil &&
+            (!c.initialized || c.reachableDevice?.id.rawValue == agent.checkedDevice))
         var steps: [(step: SetupStep, done: Bool)] = [(.pairing, checked), (.ai, agent.prefs.hasActiveCredentials)]
         if agent.prefs.micMode != .type {
             steps.append((.microphone, micGranted))
@@ -234,8 +238,13 @@ struct ContentView: View {
         switch step {
         case .microphone: t("setup.mic.title")
         case .ai: t("setup.ai.title")
-        case .pairing: t("setup.pair.title")
+        case .pairing: t(needsPairing ? "setup.pair.title" : "setup.finish.title")
         }
+    }
+
+    /// A paired iPhone that is not ready needs a later step, not another pairing.
+    private var needsPairing: Bool {
+        agent.controller.devices.isEmpty || agent.controller.lastFault?.code == DiagnosticFault.pairingStale.code
     }
 
     private var setupChecklistCard: some View {
@@ -348,8 +357,8 @@ struct ContentView: View {
                     setupLinkButton(t("setup.ai.more")) { withAnimation(.snappy) { showMoreAI = true } }
                 }
             case .pairing:
-                setupDetail(t("setup.pair.detail"))
-                setupPrimaryButton(t("setup.start_pairing")) { showPairingSheet = true }
+                setupDetail(needsPairing ? t("setup.pair.detail") : (agent.controller.lastError ?? t("setup.finish.detail")))
+                setupPrimaryButton(t(needsPairing ? "setup.start_pairing" : "setup.finish.button")) { showPairingSheet = true }
             }
         }
         .padding(15)
@@ -380,7 +389,7 @@ struct ContentView: View {
         Button {
             Task {
                 authStatus = ""
-                do { try await action() } catch { authStatus = error.localizedDescription }
+                do { try await action() } catch is CancellationError {} catch { authStatus = error.localizedDescription }
             }
         } label: {
             HStack(spacing: 12) {
@@ -1138,7 +1147,9 @@ struct ContentView: View {
 
     private func errorCard(_ msg: String) -> some View {
         let providerName = agent.prefs.provider.displayName
-        let fault = DiagnosticFault.classifySession(provider: providerName, message: msg)
+        // A connection to this iPhone that failed has its own fault. Do not guess the AI provider from its text.
+        let control = msg == agent.controller.lastError && !agent.controller.isReady ? agent.controller.lastFault : nil
+        let fault = control ?? DiagnosticFault.classifySession(provider: providerName, message: msg)
         return HStack(alignment: .top, spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(accentRed).padding(.top, 2)
             VStack(alignment: .leading, spacing: 8) {
@@ -1148,7 +1159,7 @@ struct ContentView: View {
                 Text(msg).font(.caption).foregroundStyle(textPrimary)
                 Text(t(fault.stepsKey)).font(.caption2).foregroundStyle(textMuted)
                 HStack(spacing: 8) {
-                    switch fault.fix {
+                    switch control == nil ? fault.fix : .checkControls {
                     case .switchAssistant:
                         Button(t("fault.action.switch_assistant")) { showModelSheet = true }
                             .font(.caption.weight(.bold))
@@ -1182,7 +1193,7 @@ struct ContentView: View {
                         .padding(.horizontal, 10).padding(.vertical, 6)
                         .background(accentBlue, in: Capsule())
                         .foregroundStyle(.white)
-                    case .openSettings:
+                    case .openSettings, .openAppSettings:
                         Button(t("setup.open_settings")) {
                             if let url = URL(string: UIApplication.openSettingsURLString) {
                                 UIApplication.shared.open(url)
@@ -1374,6 +1385,8 @@ struct ContentView: View {
                         do {
                             try await agent.skydiveAuth.signIn(newAccount: false)
                             skydiveAuthStatus = t("skydive.signed_in")
+                        } catch is CancellationError {
+                            skydiveAuthStatus = ""
                         } catch {
                             skydiveAuthStatus = error.localizedDescription
                         }
@@ -1471,6 +1484,8 @@ struct ContentView: View {
                         do {
                             let models = try await agent.chatGptAuth.signIn(newAccount: false)
                             authStatus = f("chatgpt.signed_in", models.count)
+                        } catch is CancellationError {
+                            authStatus = ""
                         } catch {
                             authStatus = error.localizedDescription
                         }

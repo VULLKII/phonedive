@@ -57,6 +57,8 @@ public enum TunnelError: Error, Equatable, Sendable, LocalizedError {
     case connectionStopped
     case packetWriteFailed
     case leaseExpired
+    /// iOS did not save a new VPN profile. This is also the answer when the owner taps Don't Allow.
+    case profileNotSaved(domain: String, code: Int)
 
     public var errorDescription: String? {
         switch self {
@@ -68,6 +70,7 @@ public enum TunnelError: Error, Equatable, Sendable, LocalizedError {
         case .connectionStopped: "The cell-use tunnel stopped before it connected."
         case .packetWriteFailed: "The system could not receive a tunnel packet."
         case .leaseExpired: "The cell-use tunnel lease expired because the host app stopped renewing."
+        case .profileNotSaved: "iOS did not add the local VPN."
         }
     }
 }

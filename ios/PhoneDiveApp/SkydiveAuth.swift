@@ -78,18 +78,25 @@ final class SkydiveAuth: NSObject, ASWebAuthenticationPresentationContextProvidi
             throw SkydiveAuthError("Could not build the Skydive sign-in URL.", accountIssue: true)
         }
 
+        defer {
+            activeSession?.cancel()
+            activeSession = nil
+        }
         let listener = try SkydiveCallbackListener(port: Self.redirectPort, path: Self.callbackPath, expectedState: state)
         let code = try await listener.wait { [weak self] in
             guard let self else { return }
-            let auth = ASWebAuthenticationSession(url: url, callbackURLScheme: "phonedive") { _, _ in }
+            // The page never opens the callback scheme, so this runs only when the owner closes the page or it
+            // cannot open. After a sign-in, the code is already here and `cancel` does nothing.
+            let auth = ASWebAuthenticationSession(url: url, callbackURLScheme: "phonedive") { [weak listener] _, error in
+                let closed = (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin
+                Task { @MainActor in listener?.cancel(closed: closed) }
+            }
             auth.presentationContextProvider = self
             auth.prefersEphemeralWebBrowserSession = newAccount
             self.activeSession = auth
-            auth.start()
+            if !auth.start() { listener.cancel(closed: false) }
         }
         activeSession?.cancel()
-        activeSession = nil
-
         try await exchange(code: code, verifier: verifier)
     }
 
@@ -284,6 +291,13 @@ private final class SkydiveCallbackListener {
         self.listener = try NWListener(using: params)
     }
 
+    /// Ends the wait at once. `closed` means the owner closed the page, which is not an error to show.
+    func cancel(closed: Bool) {
+        guard !finished else { return }
+        events.continuation.finish(throwing: closed ? CancellationError()
+            : SkydiveAuthError("The sign-in page couldn't open. Try again.", accountIssue: true))
+    }
+
     func wait(onReady: @escaping @MainActor () -> Void) async throws -> String {
         let timeout = Task {
             try await Task.sleep(for: .seconds(300))
@@ -350,7 +364,7 @@ private final class SkydiveCallbackListener {
                     return
                 }
                 let code = fields.first(where: { $0.name == "code" })?.value
-                let html = "<html><body style='background:#090C12;color:#fff;font-family:-apple-system,sans-serif;text-align:center;padding:60px'><h2>Skydive connected!</h2><p>You can return to PhoneDive now.</p></body></html>"
+                let html = "<html><body style='background:#090C12;color:#fff;font-family:-apple-system,sans-serif;text-align:center;padding:60px'><h2>You can return to PhoneDive now.</h2></body></html>"
                 let response = "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: \(html.utf8.count)\r\n\r\n\(html)"
                 connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
                 if let code, !code.isEmpty {

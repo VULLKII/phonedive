@@ -426,6 +426,7 @@ struct ModelSheet: View {
                 } else {
                     _ = try await agent.chatGptAuth.signIn(newAccount: false)
                 }
+            } catch is CancellationError {
             } catch {
                 if shown == target { self.error = error.localizedDescription }
             }

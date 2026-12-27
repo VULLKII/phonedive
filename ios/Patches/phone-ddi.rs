@@ -64,6 +64,7 @@ mod phone_ddi {
         if id.is_empty() || slot.is_some() { return 0; }
         let token = NEXT.fetch_add(1, Ordering::Relaxed);
         if token == 0 { return 0; }
+        if let Ok(mut probes) = PROBES.lock() { probes.clear(); }
         *slot = Some(Request { token, device: id.to_owned(), consent: Consent::Reserved, stage: Stage::Connecting, failures: Default::default(), reason: None });
         token
     }
@@ -224,6 +225,41 @@ mod phone_ddi {
         reason.len()
     }
 
+    // How long each question to iOS took in the last preparation. Fixed names and numbers only.
+    static PROBES: Mutex<Vec<(&'static str, u64)>> = Mutex::new(Vec::new());
+
+    /// Records the time of one question, also when a time limit drops it before the answer.
+    struct Probe(&'static str, std::time::Instant);
+
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            if let Ok(mut probes) = PROBES.lock() {
+                if probes.len() < 32 { probes.push((self.0, self.1.elapsed().as_millis() as u64)); }
+            }
+        }
+    }
+
+    pub(super) async fn timed<T>(name: &'static str, work: impl std::future::Future<Output = T>) -> T {
+        let _probe = Probe(name, std::time::Instant::now());
+        work.await
+    }
+
+    /// `<name>=<milliseconds>` pairs, separated by spaces.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn skyphone_ddi_probes(out: *mut u8, capacity: usize) -> usize {
+        if out.is_null() { return 0; }
+        let Ok(probes) = PROBES.lock() else { return 0 };
+        let mut text = String::new();
+        for (name, time) in probes.iter() {
+            let item = format!("{}{name}={time}", if text.is_empty() { "" } else { " " });
+            if text.len() + item.len() > capacity { break; }
+            text.push_str(&item);
+        }
+        // SAFETY: caller supplies a writable buffer of capacity bytes for this call.
+        unsafe { std::ptr::copy_nonoverlapping(text.as_ptr(), out, text.len()); }
+        text.len()
+    }
+
     fn stage_of(token: u64) -> Stage {
         REQUEST.lock().ok().and_then(|slot| slot.as_ref()
             .filter(|r| r.token == token).map(|r| r.stage)).unwrap_or(Stage::Connecting)
@@ -365,7 +401,7 @@ mod phone_ddi {
     ) -> Result<Option<cryptexd::InstalledCryptex>, PublicFailure> {
         let installed = tokio::time::timeout(
             DEVELOPER_READINESS_TIMEOUT,
-            cryptexd::installed_ddi(provider, handshake),
+            timed("inventory", cryptexd::installed_ddi(provider, handshake)),
         )
         .await
         .map_err(|_| developer_image_connection_failed())?
@@ -413,7 +449,7 @@ mod phone_ddi {
         }
         // Installed and mounted are independent after a manual unmount.
         // Require a successful, empty mount inventory before offering repair.
-        if let Err(error) = cryptexd::require_empty_mounts(provider, handshake).await {
+        if let Err(error) = timed("mounts", cryptexd::require_empty_mounts(provider, handshake)).await {
             let (reason, _) = install_failure(Stage::Checking, error);
             let mounted = reason == "restart.mounted";
             explain(token, Some(reason));
@@ -443,7 +479,7 @@ mod phone_ddi {
             return Err(developer_image_incompatible());
         }
         for attempt in 1..=INSTALL_ATTEMPTS {
-            let error = match cryptexd::install_ddi(provider, handshake, &bundle, current.as_ref(), progress).await {
+            let error = match timed("install", cryptexd::install_ddi(provider, handshake, &bundle, current.as_ref(), progress)).await {
                 Ok(_) => break,
                 Err(error) => error,
             };
@@ -454,8 +490,12 @@ mod phone_ddi {
             // A dropped transfer may have committed, and a failed repair may have removed the old
             // registration. Only a new, successful inventory decides what the next try does.
             current = inventory(provider, handshake).await.map_err(inventory_lost)?;
-            if current.is_some() && (before.is_none()
-                || cryptexd::require_empty_mounts(provider, handshake).await.is_err()) { break; }
+            if current.is_none() { continue; }
+            // Only a mounted image proves that an earlier registration was replaced. A silent iPhone does not.
+            let mounts = timed("mounts", cryptexd::require_empty_mounts(provider, handshake));
+            if before.is_none() || mounts.await.is_err_and(|error| {
+                install_failure(Stage::Checking, error).0 == "restart.mounted"
+            }) { break; }
         }
         explain(Some(token), None);
         Ok(DeveloperReady)

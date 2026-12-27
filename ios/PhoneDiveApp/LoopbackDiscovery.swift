@@ -240,9 +240,16 @@ private final class BonjourPortSearch: @unchecked Sendable {
             let code = DNSServiceBrowse(
                 &ref, 0, 0, "_remotepairing._tcp", "local.",
                 { _, flags, interface, error, name, type, domain, context in
-                    guard let context, let name, let type, let domain else { return }
+                    guard let context else { return }
                     let search = Unmanaged<BonjourPortSearch>.fromOpaque(context).takeUnretainedValue()
-                    search.found(flags, interface, error, name, type, domain)
+                    // An error comes without a name. A refused Local Network permission is one.
+                    guard error == kDNSServiceErr_NoError else {
+                        search.failed(error)
+                        if search.hints.denied { search.finish() }
+                        return
+                    }
+                    guard let name, let type, let domain else { return }
+                    search.found(flags, interface, name, type, domain)
                 },
                 me.toOpaque()
             )
@@ -268,17 +275,11 @@ private final class BonjourPortSearch: @unchecked Sendable {
     private func found(
         _ flags: DNSServiceFlags,
         _ interface: UInt32,
-        _ error: DNSServiceErrorType,
         _ name: UnsafePointer<CChar>,
         _ type: UnsafePointer<CChar>,
         _ domain: UnsafePointer<CChar>
     ) {
         guard reply != nil else { return }
-        guard error == kDNSServiceErr_NoError else {
-            failed(error)
-            if hints.denied { finish() }
-            return
-        }
         guard (flags & kDNSServiceFlagsAdd) != 0, refs.count < 24, let retained else { return }
         var ref: DNSServiceRef?
         let code = DNSServiceResolve(
@@ -330,9 +331,13 @@ enum UserVPNLoopbackProbe {
         tunnels().contains(where: isOtherVPN)
     }
 
-    /// Excludes Apple's cellular CLAT (`192.0.0.0/24`) and PhoneDive's own tunnel interface (`10.7.0.2`).
+    /// The address of PhoneDive's own tunnel: `TunnelConfiguration.standard.interfaceAddress`.
+    static let ownInterface: [UInt8] = [10, 7, 1, 1]
+
+    /// Excludes Apple's cellular CLAT (`192.0.0.0/24`) and PhoneDive's own tunnel. A tunnel left from an
+    /// earlier run also returns `10.7.0.1` to this iPhone, and must not count as the user's VPN.
     static func isOtherVPN(_ address: [UInt8]) -> Bool {
-        address.count == 4 && Array(address.prefix(3)) != [192, 0, 0] && address != [10, 7, 0, 2]
+        address.count == 4 && Array(address.prefix(3)) != [192, 0, 0] && address != ownInterface
     }
 
     private static func tunnels() -> [[UInt8]] {
@@ -441,23 +446,25 @@ enum NetworkKind: String, Sendable {
         async let hasWifi = hasInterface(.wifi, timeoutMs: timeoutMs)
         async let hasCell = hasInterface(.cellular, timeoutMs: timeoutMs)
         let (w, c) = await (hasWifi, hasCell)
-        if w { return .wifi }
-        if c { return .cellular }
-        return .offline
+        if w == true { return .wifi }
+        // iOS did not answer in time. That is not the same as no Wi-Fi.
+        if w == nil { return .unknown }
+        if c == true { return .cellular }
+        return c == nil ? .unknown : .offline
     }
 
     private final class OnceResume: @unchecked Sendable {
         private let lock = NSLock()
         private var done = false
         private let monitor: NWPathMonitor
-        private let cont: CheckedContinuation<Bool, Never>
+        private let cont: CheckedContinuation<Bool?, Never>
 
-        init(monitor: NWPathMonitor, cont: CheckedContinuation<Bool, Never>) {
+        init(monitor: NWPathMonitor, cont: CheckedContinuation<Bool?, Never>) {
             self.monitor = monitor
             self.cont = cont
         }
 
-        func finish(_ value: Bool) {
+        func finish(_ value: Bool?) {
             lock.lock()
             let first = !done
             done = true
@@ -469,7 +476,7 @@ enum NetworkKind: String, Sendable {
         }
     }
 
-    private static func hasInterface(_ type: NWInterface.InterfaceType, timeoutMs: Int) async -> Bool {
+    private static func hasInterface(_ type: NWInterface.InterfaceType, timeoutMs: Int) async -> Bool? {
         await withCheckedContinuation { cont in
             let monitor = NWPathMonitor(requiredInterfaceType: type)
             let box = OnceResume(monitor: monitor, cont: cont)
@@ -479,7 +486,7 @@ enum NetworkKind: String, Sendable {
             let queue = DispatchQueue(label: "app.phonedive.netprobe.\(type)")
             monitor.start(queue: queue)
             queue.asyncAfter(deadline: .now() + .milliseconds(timeoutMs)) {
-                box.finish(false)
+                box.finish(nil)
             }
         }
     }

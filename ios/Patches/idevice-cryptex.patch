@@ -327,7 +327,7 @@
 +}
 --- /dev/null
 +++ b/Vendor/idevice/idevice/src/services/cryptexd.rs
-@@ -0,0 +1,459 @@
+@@ -0,0 +1,462 @@
 +//! `cryptexd` over RemoteXPC (`com.apple.security.cryptexd.remote`).
 +
 +use std::borrow::Cow;
@@ -759,8 +759,11 @@
 +    handshake: &mut crate::rsd::RsdHandshake,
 +) -> Result<(), IdeviceError> {
 +    use crate::{RsdService as _, services::mobile_image_mounter::ImageMounter};
-+    let mut mounter = ImageMounter::connect_rsd(provider, handshake).await?;
-+    if !mounter.copy_devices().await?.is_empty() {
++    // CopyDevices has no limit of its own, and one silent answer stopped a whole preparation.
++    let mounts = tokio::time::timeout(std::time::Duration::from_secs(30), async {
++        ImageMounter::connect_rsd(provider, handshake).await?.copy_devices().await
++    }).await.map_err(|_| IdeviceError::Socket(std::io::ErrorKind::TimedOut.into()))??;
++    if !mounts.is_empty() {
 +        return Err(IdeviceError::UnexpectedResponse("Mount inventory occupied".into()));
 +    }
 +    Ok(())

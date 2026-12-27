@@ -20,6 +20,8 @@ uint8_t skyphone_ddi_stage(uint64_t token);
 size_t skyphone_ddi_failure(uint64_t token, uint8_t *out, size_t capacity);
 size_t skyphone_ddi_reason(uint64_t token, uint8_t *out, size_t capacity);
 void skyphone_finish_ddi(uint64_t token);
+// `<name>=<milliseconds>` for each question that the last preparation asked iOS.
+size_t skyphone_ddi_probes(uint8_t *out, size_t capacity);
 void skyphone_set_ddi_dir(const char *path);
 
 // Why the last pairing attempt failed (pair-setup.rs)

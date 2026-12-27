@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import UIKit
 
 /// Test channel from the Mac (debug builds only), used by `tools/iphone.sh pd …`.
 ///
@@ -75,6 +76,20 @@ final class DebugBridge {
             case "disconnect":
                 await agent.controller.disconnect()
                 agent.appendLog("debug: disconnected tunnel=\(agent.controller.tunnelText)")
+            case "stall": agent.controller.debugStalls = Int(rest) ?? 1
+            case "connect-stop":
+                // A stop while a connection runs must win: the tunnel stays off.
+                let c = agent.controller
+                async let ok = c.connect()
+                try? await Task.sleep(for: .milliseconds(Int(rest) ?? 1500))
+                await c.stopTunnel()
+                let result = await ok
+                try? await Task.sleep(for: .seconds(4))
+                agent.appendLog("debug: connect-stop \(rest) ok=\(result) tunnel=\(c.tunnelText) connected=\(c.hasSession)")
+            case "open-url":
+                var opened = false
+                if let url = URL(string: rest) { opened = await UIApplication.shared.open(url) }
+                agent.appendLog("debug: open-url \(rest) -> \(opened)")
             case "prepare-ddi":
                 // The delay leaves time to unmount the image from the Mac.
                 try? await Task.sleep(for: .seconds(Double(rest) ?? 0))

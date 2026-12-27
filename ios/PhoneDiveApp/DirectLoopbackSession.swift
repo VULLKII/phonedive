@@ -238,6 +238,7 @@ enum DirectLoopbackConnector {
              .developerImageUnavailable,
              .developerImageIncompatible,
              .peerAuthenticationFailed,
+             .deviceLocked,
              .needsPairing:
             return true
         default:
@@ -377,6 +378,9 @@ enum DirectLoopbackConnector {
 
     static func mapFailure(_ failure: NativeSessionFailure) -> DeviceHubError {
         switch failure.code {
+        // iOS did not answer in time, or the connection dropped. That says nothing about the saved pairing.
+        case "pair_verify_failed" where ["pair_verify_timeout", "pair_verify_transport"].contains(failure.stage):
+            return .connectionLost
         case "bonjour_authentication_failed", "pair_verify_failed":
             return .peerAuthenticationFailed
         case "developer_mode_disabled":

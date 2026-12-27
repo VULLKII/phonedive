@@ -6,7 +6,7 @@ import Foundation
 /// and timing milestones — never credentials, pairing secrets, screen contents, or user text.
 struct DiagnosticFault: Equatable, Sendable {
     enum Fix: Equatable, Sendable {
-        case retry, pair, prepareDDI, openSettings, switchAssistant, typeOnly, checkControls, none
+        case retry, pair, prepareDDI, openSettings, openAppSettings, switchAssistant, typeOnly, checkControls, none
     }
 
     let code: Int
@@ -30,7 +30,7 @@ struct DiagnosticFault: Equatable, Sendable {
         titleKey: "fault.pd10.title",
         messageKey: "fault.pd10.msg",
         stepsKey: "fault.pd10.steps",
-        fix: .openSettings
+        fix: .openAppSettings
     )
     static let pairWiFi = DiagnosticFault(
         code: 11,
@@ -51,6 +51,14 @@ struct DiagnosticFault: Equatable, Sendable {
         titleKey: "fault.pd13.title",
         messageKey: "fault.pd13.msg",
         stepsKey: "fault.pd13.steps",
+        fix: .pair
+    )
+
+    static let pairLocked = DiagnosticFault(
+        code: 14,
+        titleKey: "fault.pd14.title",
+        messageKey: "fault.pd14.msg",
+        stepsKey: "fault.pd14.steps",
         fix: .pair
     )
 
@@ -77,6 +85,26 @@ struct DiagnosticFault: Equatable, Sendable {
     }
 
     // MARK: 20–29 Local Tunnel / VPN
+    static let vpnDenied = DiagnosticFault(
+        code: 20,
+        titleKey: "fault.pd20.title",
+        messageKey: "fault.pd20.msg",
+        stepsKey: "fault.pd20.steps",
+        fix: .retry
+    )
+
+    /// PD-20 when the owner refused the VPN question, and PD-21 for any other failure.
+    /// The trace keeps Apple's error domain and number, never its text.
+    static func tunnelFailed(domain: String, code: Int, denied: Bool) -> DiagnosticFault {
+        (denied ? vpnDenied : vpnStart).traced("vpn.\(domain)-\(code)")
+    }
+
+    var isTunnel: Bool { code == Self.vpnDenied.code || code == Self.vpnStart.code }
+
+    /// The setup is finished, and only this step is missing or lost. Any other fault of a paired iPhone,
+    /// such as mobile data without Wi-Fi, passes and must not send the owner back to the setup.
+    var undoesSetup: Bool { [33, 40, 41, 42].contains(code) }
+
     static let vpnStart = DiagnosticFault(
         code: 21,
         titleKey: "fault.pd21.title",
@@ -113,6 +141,13 @@ struct DiagnosticFault: Equatable, Sendable {
         messageKey: "fault.pd33.msg",
         stepsKey: "fault.pd33.steps",
         fix: .pair
+    )
+    static let checkStalled = DiagnosticFault(
+        code: 35,
+        titleKey: "fault.pd35.title",
+        messageKey: "fault.pd35.msg",
+        stepsKey: "fault.pd35.steps",
+        fix: .retry
     )
     static let deviceLocked = DiagnosticFault(
         code: 38,
@@ -286,6 +321,13 @@ enum DiagnosticsReport {
         return trace
     }
 
+    /// `connected-loopback:49152`, `connected-loopback-sweep:50000` or `connected-retry-49152`.
+    private static func isConnected(_ event: Substring) -> Bool {
+        ["connected-loopback:", "connected-loopback-sweep:", "connected-retry-"].contains { prefix in
+            event.hasPrefix(prefix) && UInt16(event.dropFirst(prefix.count)) != nil
+        }
+    }
+
     static func sysctlString(_ name: String) -> String {
         var size = 0
         guard sysctlbyname(name, nil, &size, nil, 0) == 0, (1..<256).contains(size) else {
@@ -316,7 +358,8 @@ enum DiagnosticsReport {
         port: UInt16?,
         devMode: Bool?,
         transport: String,
-        steps: [String]
+        steps: [String],
+        probes: String = ""
     ) -> String {
         var lines: [String] = []
         let head = "PhoneDive \(appVersion)" + (fault.map { " · \($0.label)" } ?? "")
@@ -331,19 +374,29 @@ enum DiagnosticsReport {
         if let trace = safeTrace(fault, codes: [DiagnosticFault.ddiFailed.code], isKnown: ddiCauses.contains) {
             lines.append("Preparation: \(trace)")
         }
+        if let trace = safeTrace(fault, codes: [DiagnosticFault.vpnDenied.code, DiagnosticFault.vpnStart.code], isKnown: { $0 == "vpn" }) {
+            lines.append("VPN: \(trace)")
+        }
+        // Only `<name>=<milliseconds>` pairs.
+        let timings = probes.split(separator: " ").filter { item in
+            let pair = item.split(separator: "=", omittingEmptySubsequences: false)
+            return pair.count == 2 && pair[0].allSatisfy { $0.isASCII && $0.isLowercase } && Int(pair[1]) != nil
+        }
+        if !timings.isEmpty { lines.append("iOS checks (ms): \(timings.joined(separator: " "))") }
         let pairCodes = [DiagnosticFault.pairTimeout.code, DiagnosticFault.pairRejected.code]
         if let trace = safeTrace(fault, codes: pairCodes, isKnown: { pairCauses.contains($0) || $0.hasPrefix("pairing_listener_") }) {
             lines.append("Pairing: \(trace)")
         }
         let known = Set(["pair-start", "pair-listed", "pair-saved", "pair-err", "connect-start", "tunnel-start",
-                         "tunnel-up", "tunnel-err", "devmode-off", "ddi-missing", "proxy-intercept",
+                         "tunnel-up", "tunnel-err", "tunnel-denied", "route=shared-vpn", "loopback-refused", "connect-renew",
+                         "cellular-guide-start", "cellular-joined-wifi", "cellular-live-ok", "devmode-off", "ddi-missing", "proxy-intercept",
                          "loopback-fallback", "connected-bonjour", "bonjour-err", "retry-err", "session-start-err",
                          "ddi-prepare-start", "ddi-staged-pre-vpn", "ddi-pre-vpn-fallback", "ddi-checking",
                          "ddi-download", "ddi-verify", "ddi-identifiers", "ddi-signing", "ddi-transfer",
                          "ddi-confirm", "ddi-controls", "ddi-recheck", "ddi-retry", "ddi-ready", "ddi-failed"])
         let events = steps.suffix(24).filter { line in
             let fields = line.split(separator: " ", omittingEmptySubsequences: false)
-            guard fields.count == 2, known.contains(String(fields[1])), fields[0].last == "s",
+            guard fields.count == 2, known.contains(String(fields[1])) || isConnected(fields[1]), fields[0].last == "s",
                   let time = Double(fields[0].dropLast()), (0...10000).contains(time) else { return false }
             return fields[0].count <= 9
         }

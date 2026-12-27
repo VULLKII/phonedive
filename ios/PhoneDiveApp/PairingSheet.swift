@@ -39,7 +39,7 @@ struct PairingSheet: View {
     private var tunnelState: StepState {
         if c.tunnelConnected { return .done }
         if c.tunnelBusy || c.tunnelStatus == .connecting || c.tunnelStatus == .reasserting { return .working }
-        return .waiting
+        return c.lastFault?.isTunnel == true ? .failed : .waiting
     }
     private var paired: Bool { !c.devices.isEmpty }
     private var pairState: StepState {
@@ -51,7 +51,7 @@ struct PairingSheet: View {
     private var connectState: StepState {
         if c.isReady { return .done }
         if c.connecting || c.hasSession { return .working }
-        if c.lastError != nil && paired && !c.pairing { return .failed }
+        if c.lastError != nil && paired && !c.pairing && c.lastFault?.isTunnel != true { return .failed }
         return .waiting
     }
 
@@ -138,7 +138,9 @@ struct PairingSheet: View {
     /// never silently retries denied permissions, unconfirmed taps, or account refusals.
     private func autoAdvance() async {
         // The download runs with the local tunnel off. Do not start the tunnel or a connection during it.
-        guard !c.preparingDDI else { return }
+        guard !c.preparingDDI, c.cellularStep == .none else { return }
+        // A failed installation needs the owner's tap. A new connection would replace its message with a general one.
+        guard c.lastFault?.code != DiagnosticFault.ddiFailed.code else { return }
         c.refreshTunnelStatus()
         // The first time, iOS shows a VPN question. Wait for the user to read the explanation first.
         let firstTime = c.tunnelProfileMissing
@@ -146,7 +148,8 @@ struct PairingSheet: View {
         // Pairing needs only Wi-Fi and the local network, so it comes before the VPN question.
         if !paired && !c.pairing && c.pairingError == nil {
             c.startPairing()
-        } else if paired && c.tunnelConnected && !c.hasSession && !c.connecting && !c.pairing {
+        } else if paired && c.tunnelConnected && !c.hasSession && !c.connecting && !c.pairing
+                    && c.lastFault?.code != DiagnosticFault.pairingStale.code {
             let ok = await c.connect()
             if ok {
                 retryCount = 0
@@ -156,7 +159,7 @@ struct PairingSheet: View {
                 retryTask?.cancel()
                 retryTask = Task { @MainActor in
                     try? await Task.sleep(for: .seconds(2))
-                    guard !Task.isCancelled, scenePhase == .active, !c.isReady else { retryTask = nil; return }
+                    guard !Task.isCancelled, scenePhase == .active, !c.isReady, !c.preparingDDI else { retryTask = nil; return }
                     retryTask = nil
                     _ = await c.connect()
                 }
@@ -199,15 +202,14 @@ struct PairingSheet: View {
     }
 
     @ViewBuilder private var tunnelBody: some View {
-        if tunnelState == .waiting && paired && !c.pairing {
+        if (tunnelState == .waiting && paired || tunnelState == .failed) && !c.pairing {
             Text(t("pair.tunnel_body"))
                 .font(.caption)
                 .foregroundStyle(muted)
                 .fixedSize(horizontal: false, vertical: true)
             primaryButton(t("pair.continue"), systemImage: "arrow.right") {
                 Task {
-                    await c.ensureTunnelUp()
-                    await autoAdvance()
+                    if await c.ensureTunnelUp() { await autoAdvance() }
                 }
             }
         }
@@ -226,8 +228,8 @@ struct PairingSheet: View {
         if c.pairing && c.advertising {
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 10) {
-                    instruction(1, t("pair.instr1"))
-                    instruction(2, t("pair.instr2"))
+                    instruction(1, t("pair.instr1"), icon: "hand.raised.fill", tint: .blue)
+                    instruction(2, t("pair.instr2"), icon: "hammer.fill", tint: .gray)
                     instruction(3, t("pair.instr3"))
                     instruction(4, t("pair.instr4"))
                 }
@@ -250,6 +252,14 @@ struct PairingSheet: View {
                 .font(.subheadline)
                 .foregroundStyle(muted)
                 .fixedSize(horizontal: false, vertical: true)
+            // iOS accepted already. Do not offer to throw the pairing away while it is saved.
+            if !c.pairingSaving {
+                HStack {
+                    Spacer()
+                    Button(t("common.cancel"), role: .destructive) { c.cancelPairing() }
+                        .font(.caption.weight(.semibold))
+                }
+            }
         } else if !paired || c.pairingError != nil {
             primaryButton(t(c.pairingError == nil ? "pair.start" : "pair.try_again"), systemImage: "iphone.gen3") {
                 c.startPairing()
@@ -370,6 +380,12 @@ struct PairingSheet: View {
             VStack(alignment: .leading, spacing: 10) {
                 if fault.fix == .openSettings {
                     primaryButton(t("setup.open_settings"), systemImage: "gearshape.fill") { openDeveloperMode() }
+                } else if fault.fix == .openAppSettings {
+                    primaryButton(t("setup.open_settings"), systemImage: "gearshape.fill") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                    }
+                } else if fault.fix == .pair && paired && !c.pairing {
+                    primaryButton(t("pair.pair_again"), systemImage: "iphone.gen3") { c.startPairing() }
                 } else if fault.fix == .prepareDDI && !c.preparingDDI && !c.needsDDIPreparation {
                     primaryButton(t("ddi.prepare_btn"), systemImage: "arrow.down.circle.fill") {
                         Task { _ = await c.prepareDeveloperImage() }
@@ -567,10 +583,21 @@ struct PairingSheet: View {
         }
     }
 
-    private func instruction(_ n: Int, _ text: String) -> some View {
+    /// `icon` is the icon of that row in Settings, so the owner can find it.
+    private func instruction(_ n: Int, _ text: String, icon: String? = nil, tint: Color = .clear) -> some View {
         HStack(alignment: .top, spacing: 8) {
             Text("\(n)").font(.caption2.weight(.bold)).foregroundStyle(blue).frame(width: 14)
             Text(text).font(.caption).foregroundStyle(ink.opacity(0.88))
+                .fixedSize(horizontal: false, vertical: true)
+            if let icon {
+                Spacer(minLength: 0)
+                Image(systemName: icon)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 22, height: 22)
+                    .background(tint, in: .rect(cornerRadius: 6))
+                    .accessibilityHidden(true)
+            }
         }
     }
 
@@ -588,19 +615,9 @@ struct PairingSheet: View {
         .buttonStyle(DiveButtonStyle(.quiet))
     }
 
-    /// Opens Settings. iOS has no public link to Developer Mode, so try the private paths first.
+    /// Opens the main list of Settings. No link reaches Developer Mode: on iOS 27.3, every
+    /// `App-prefs:…Privacy…` link reports success and opens the list of apps instead.
     private func openDeveloperMode() {
-        let candidates = [
-            "App-prefs:root=Privacy&path=DEVELOPER_MODE",
-            "App-prefs:Privacy&path=DEVELOPER_MODE",
-            "App-prefs:root=Privacy",
-            "App-prefs:",
-        ]
-        Task { @MainActor in
-            for raw in candidates {
-                guard let url = URL(string: raw) else { continue }
-                if await UIApplication.shared.open(url) { return }
-            }
-        }
+        if let url = URL(string: "App-prefs:") { UIApplication.shared.open(url) }
     }
 }

@@ -32,7 +32,7 @@ let package = Package(
             ],
             sources: [
                 "Commands.swift", "Words.swift", "AppCatalog.swift", "ModelPrompts.swift", "ConversationMemory.swift",
-                "OpenRouter.swift", "ModelNames.swift", "Failover.swift", "LoopbackDiscovery.swift", "DiagnosticsReport.swift",
+                "OpenRouter.swift", "ModelNames.swift", "Failover.swift", "LoopbackDiscovery.swift", "SigningServer.swift", "DiagnosticsReport.swift",
                 "UITree.swift", "SessionNotices.swift", "SkydiveProtocol.swift",
                 "TypingLayout.swift", "ScreenPatch.swift", "FreshInstall.swift"
             ],

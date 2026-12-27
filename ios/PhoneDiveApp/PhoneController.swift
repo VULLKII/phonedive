@@ -149,6 +149,9 @@ final class PhoneController {
     private(set) var usingSharedVPN = false
     /// True when iOS has no VPN profile for PhoneDive. The next tunnel start then shows the system question.
     private(set) var tunnelProfileMissing = false
+    @ObservationIgnored private var tunnelStart: Task<Bool, Never>?
+    /// Counts explicit stops. A connection that started before one must not start the tunnel again.
+    @ObservationIgnored private var routeStops = 0
     private(set) var tunnelBusy = false
     /// A pairing error for the user, in plain words.
     private(set) var pairingError: String?
@@ -192,6 +195,11 @@ final class PhoneController {
     /// The attempt that may still be closing after a cancel. A new one waits for it.
     @ObservationIgnored private var lastPairingTask: Task<Void, Never>?
     @ObservationIgnored private var pairingRun = UUID()
+    @ObservationIgnored private var pairingWatch: Task<Void, Never>?
+    /// The iPhone was locked during this attempt.
+    @ObservationIgnored private var pairingSawLock = false
+    /// iOS accepted and the record is being saved. Do not stop the attempt then.
+    private(set) var pairingSaving = false
     @ObservationIgnored private var ddiTask: Task<Void, Never>?
     @ObservationIgnored private var cellularTask: Task<Bool, Never>?
     @ObservationIgnored private var eventsTask: Task<Void, Never>?
@@ -240,7 +248,8 @@ final class PhoneController {
             port: discoveredPort,
             devMode: DeveloperModeProbe.enabled(),
             transport: lastTransportMode,
-            steps: timelineEvents
+            steps: timelineEvents,
+            probes: installTrace
         )
     }
 
@@ -374,11 +383,19 @@ final class PhoneController {
         if useEmbeddedTunnel {
             // Without a saved profile, iOS shows the VPN question. The setup explains it first,
             // so do not start the tunnel at launch in that case.
-            let saved = (try? await NETunnelProviderManager.loadAllFromPreferences()) ?? []
-            tunnelProfileMissing = saved.isEmpty
-            if !loadOnly && !tunnelProfileMissing { await ensureTunnelUp() }
+            // When iOS cannot answer, keep the last state: that is not a missing profile.
+            if let hasProfile = try? await tunnel.hasProfile() { tunnelProfileMissing = !hasProfile }
         }
-        guard !initialized else { return }
+        // Read the saved iPhone before the tunnel, which can need seconds. Until then the app looks unpaired.
+        let first = !initialized
+        if first { await loadSavedDevices(peerIP: peerIP) }
+        if useEmbeddedTunnel && !loadOnly && !tunnelProfileMissing { await ensureTunnelUp() }
+        // Discovery makes iOS show the local network question. During the first setup,
+        // wait for the pairing step, which explains the question.
+        if first && initialized && !loadOnly && !devices.isEmpty && !tunnelProfileMissing { startDiscovery() }
+    }
+
+    private func loadSavedDevices(peerIP: String) async {
         do {
             let route = try ConnectionRoute(mode: .localVPN, peer: peerIP)
             let dir = try FileManager.default.url(
@@ -423,9 +440,6 @@ final class PhoneController {
             statusMessage = devices.isEmpty
                 ? L10n.t("ctrl.pair_in_settings")
                 : L10n.t("ctrl.paired_ready")
-            // Discovery makes iOS show the local network question. During the first setup,
-            // wait for the pairing step, which explains the question.
-            if !loadOnly && !devices.isEmpty && !tunnelProfileMissing { startDiscovery() }
         } catch {
             lastError = error.localizedDescription
             statusMessage = L10n.f("ctrl.setup_failed", error.localizedDescription)
@@ -436,51 +450,91 @@ final class PhoneController {
         Teleport.confirmOpenPrompt = { @MainActor [weak self] in await self?.confirmOpenPromptIfShown() ?? false }
     }
 
-    func ensureTunnelUp() async {
+    /// Starts the local tunnel, or shares a VPN that already returns `10.7.0.1`. On `false`, `lastFault`
+    /// says why. Boot, the setup sheet and a connection can ask at the same moment, so they share one start.
+    @discardableResult
+    func ensureTunnelUp() async -> Bool {
+        if let tunnelStart, !tunnelStart.isCancelled { return await tunnelStart.value }
+        // `stopTunnel` cancelled the earlier start. Let it end first.
+        let stopped = tunnelStart
+        let start = Task {
+            _ = await stopped?.value
+            return await self.startTunnelIfNeeded()
+        }
+        tunnelStart = start
+        let up = await start.value
+        if tunnelStart == start { tunnelStart = nil }
+        return up
+    }
+
+    private func startTunnelIfNeeded() async -> Bool {
+        guard !Task.isCancelled else { return false }
         refreshTunnelStatus()
         if tunnel.status == .connected {
             usingSharedVPN = false
-            return
+            return true
         }
         tunnelBusy = true
         defer { tunnelBusy = false; refreshTunnelStatus() }
 
         // If the user already runs a VPN that reflects 10.7.0.1 back to this iPhone
         // (Clash Mi/mihomo, sing-box, Surge, Shadowrocket), share it instead of replacing it!
-        if UserVPNLoopbackProbe.hasOtherVPN(), await UserVPNLoopbackProbe.returns() {
+        // A tunnel left from an earlier run of PhoneDive answers the same probe, so it is not a shared VPN.
+        // Wi-Fi Calling also looks like another VPN.
+        var shared = false
+        if UserVPNLoopbackProbe.hasOtherVPN(), !(await tunnel.ownTunnelRuns()) {
+            shared = await UserVPNLoopbackProbe.returns()
+        }
+        guard !Task.isCancelled else { return false }
+        if shared {
             usingSharedVPN = true
             tunnelProfileMissing = false
+            clearTunnelFault()
             statusMessage = L10n.t("tunnel.shared_vpn")
             recordTimeline("route=shared-vpn")
-            return
+            return true
         }
         usingSharedVPN = false
 
         statusMessage = L10n.t("ctrl.tunnel_starting")
         recordTimeline("tunnel-start")
         do {
-            if tunnel.status != .connecting {
-                try await tunnel.connect(displayName: "PhoneDive Tunnel")
-            }
-            // Wait until iOS reports the tunnel as connected (maximum 8 seconds).
-            for _ in 0..<40 where tunnel.status != .connected {
-                refreshTunnelStatus()
-                try? await Task.sleep(for: .milliseconds(200))
-            }
-            if tunnel.status == .connected {
-                statusMessage = L10n.t("ctrl.tunnel_connected")
-                tunnelProfileMissing = false
-                recordTimeline("tunnel-up")
-            }
+            try await tunnel.connect(displayName: "PhoneDive Tunnel")
+            statusMessage = L10n.t("ctrl.tunnel_connected")
+            tunnelProfileMissing = false
+            clearTunnelFault()
+            recordTimeline("tunnel-up")
+            return true
         } catch {
-            lastError = error.localizedDescription
-            lastFault = DiagnosticFault.vpnStart.traced(error.localizedDescription)
-            statusMessage = L10n.f("ctrl.tunnel_error", error.localizedDescription)
-            recordTimeline("tunnel-err")
+            guard !(error is CancellationError) else { return false }
+            let detail = error as NSError
+            var fault = DiagnosticFault.tunnelFailed(domain: detail.domain, code: detail.code, denied: false)
+            if case .profileNotSaved(let domain, let code) = error as? TunnelError {
+                fault = DiagnosticFault.tunnelFailed(domain: domain, code: code, denied: true)
+            }
+            DiagnosticsLog.shared.write("tunnel: \(fault.label) \(fault.trace ?? "")")
+            lastFault = fault
+            lastError = L10n.t(fault.messageKey)
+            statusMessage = lastError!
+            recordTimeline(fault.code == DiagnosticFault.vpnDenied.code ? "tunnel-denied" : "tunnel-err")
+            return false
         }
     }
 
+    /// A tunnel that is up now ends an earlier VPN fault.
+    private func clearTunnelFault() {
+        guard let fault = lastFault, fault.isTunnel else { return }
+        lastFault = nil
+        lastError = nil
+    }
+
     func stopTunnel() async {
+        routeStops &+= 1
+        await dropTunnel()
+    }
+
+    private func dropTunnel() async {
+        tunnelStart?.cancel()
         await disconnect()
         tunnel.disconnect()
         refreshTunnelStatus()
@@ -530,19 +584,22 @@ final class PhoneController {
         pairingError = nil
         lastFault = nil
         justPaired = nil
+        pairingSawLock = false
+        pairingSaving = false
         lastError = nil
         statusMessage = L10n.t("pair.preparing")
         recordTimeline("pair-start")
         // Official iOS 26/27 BGContinuedProcessingTask (with UIBackgroundTask fallback) keeps pairing alive in Settings.
         pairingBackground.begin { [weak self] in
-            guard let self, self.pairing else { return }
-            self.pairingError = L10n.t("pair.err_timeout")
-            self.lastFault = .pairTimeout
-            self.cancelPairing()
+            // iOS can suspend the app right after this, so there is no time to look for the cause.
+            guard let self, self.pairing, self.justPaired == nil, !self.pairingSaving else { return }
+            self.endPairingWait(self.pairingSawLock ? .pairLocked : .pairTimeout)
         }
 
         let run = UUID()
         pairingRun = run
+        pairingWatch?.cancel()
+        pairingWatch = Task { [weak self] in await self?.watchPairing(run) }
         let previous = lastPairingTask
         previous?.cancel()
         pairingTask = Task { [weak self] in
@@ -569,6 +626,45 @@ final class PhoneController {
         lastPairingTask = pairingTask
     }
 
+    /// Ends an attempt that nobody can finish. The native listener has no limit of its own, so without
+    /// this the owner waits with no answer when Settings never lists PhoneDive.
+    private func watchPairing(_ run: UUID) async {
+        var waited = 0, unlisted = 0
+        while !Task.isCancelled, pairing, pairingRun == run {
+            try? await Task.sleep(for: .seconds(1))
+            waited += 1
+            if !UIApplication.shared.isProtectedDataAvailable { pairingSawLock = true }
+            // While iOS shows its Local Network question, the app is not active, and the owner decides.
+            if !advertising, !pairingSaving, UIApplication.shared.applicationState == .active { unlisted += 1 }
+            guard !pairingSaving, waited >= Self.pairingLimit || (unlisted >= Self.listingLimit && !advertising) else { continue }
+            guard !Task.isCancelled, pairing, pairingRun == run, justPaired == nil else { return }
+            await stopPairingWait()
+            return
+        }
+    }
+
+    private static let pairingLimit = 300
+    /// Includes a slow start of the local tunnel, which comes first.
+    private static let listingLimit = 40
+
+    /// Stops the wait and names the likely cause.
+    private func stopPairingWait() async {
+        let run = pairingRun
+        // Nobody can see the invitation without Local Network.
+        let denied = await LoopbackPortFinder.look(timeout: 1).denied
+        guard pairing, pairingRun == run, justPaired == nil, !pairingSaving else { return }
+        endPairingWait(denied ? .localNetwork : pairingSawLock ? .pairLocked : .pairTimeout)
+    }
+
+    private func endPairingWait(_ fault: DiagnosticFault) {
+        cancelPairing()
+        lastFault = fault
+        pairingError = L10n.t(fault.messageKey)
+        lastError = pairingError
+        statusMessage = pairingError!
+        recordTimeline("pair-err")
+    }
+
     private func runPairing(phase: inout String, pairedOK: inout Bool) async {
         guard !Task.isCancelled else { return }
         self.startDiscovery()
@@ -577,7 +673,8 @@ final class PhoneController {
             return
         }
         do {
-            let network = await NetworkKind.current()
+            let network = await NetworkKind.current(timeoutMs: 2000)
+            lastNetworkKind = network
             if network == .cellular || network == .offline {
                 lastFault = .pairWiFi
                 pairingError = L10n.t("fault.pd11.msg")
@@ -596,6 +693,7 @@ final class PhoneController {
                     // The native host uses a fixed code that Settings knows. The user approves, and types nothing.
                     break
                 case .saving:
+                    self.pairingSaving = true
                     self.advertising = false
                     phase = "saving"
                     self.pairingBackground.update(.saving)
@@ -619,7 +717,8 @@ final class PhoneController {
             }
         } catch {
             if !Task.isCancelled {
-                let fault = Self.mapPairingFault(error, reason: Self.pairingReason(), phase: phase)
+                var fault = Self.mapPairingFault(error, reason: Self.pairingReason(), phase: phase)
+                if self.pairingSawLock, fault.code == DiagnosticFault.pairTimeout.code { fault = .pairLocked }
                 self.pairingError = L10n.t(fault.code == DiagnosticFault.pairTimeout.code ? "pair.err_timeout" : "pair.failed")
                 self.lastError = self.pairingError
                 self.lastFault = fault
@@ -668,6 +767,7 @@ final class PhoneController {
             case .localNetworkDenied: return .localNetwork
             case .deviceLocked: return .deviceLocked
             case .deviceBusy: return .busyController
+            case .connectionLost: return .checkStalled
             default: return DiagnosticFault.controlsNotRunning.traced("\(e)")
             }
         }
@@ -688,6 +788,8 @@ final class PhoneController {
     }
 
     func cancelPairing() {
+        pairingWatch?.cancel()
+        pairingWatch = nil
         pairingTask?.cancel()
         pairingTask = nil
         pairingRun = UUID()
@@ -752,6 +854,7 @@ final class PhoneController {
             await resetRoute()
             result = await installDeveloperImage(on: target)
         }
+        installTrace = Self.installProbes()
         if result.ready {
             DDIStaging.discard()
             needsDDIPreparation = false
@@ -763,7 +866,9 @@ final class PhoneController {
                 recordTimeline("ddi-failed")
                 return false
             }
-            let fault = DiagnosticFault.ddiFailed(reason: result.reason, stage: "\(result.stage)")
+            var reason = result.reason
+            if reason.hasPrefix("apple-offline") { reason += "." + (await SigningServer.lookup()).rawValue }
+            let fault = DiagnosticFault.ddiFailed(reason: reason, stage: "\(result.stage)")
             lastFault = fault
             lastError = L10n.t(fault.messageKey)
             needsDDIPreparation = true
@@ -772,10 +877,19 @@ final class PhoneController {
         return result.ready
     }
 
-    private func resetRoute() async {
+    /// How long iOS took for each question of the last preparation. Fixed names and numbers only.
+    @ObservationIgnored private var installTrace = ""
+
+    private static func installProbes() -> String {
+        var buffer = [UInt8](repeating: 0, count: 512)
+        let count = skyphone_ddi_probes(&buffer, buffer.count)
+        return String(decoding: buffer.prefix(count), as: UTF8.self)
+    }
+
+    private func resetRoute(pause: Int = 3500) async {
         await disconnect()
-        if !usingSharedVPN { await stopTunnel() }
-        try? await Task.sleep(for: .milliseconds(3500))
+        if !usingSharedVPN { await dropTunnel() }
+        try? await Task.sleep(for: .milliseconds(pause))
     }
 
     /// One signed installation over the paired connection. `reason` is empty when phone-ddi.rs gave none.
@@ -935,6 +1049,30 @@ final class PhoneController {
     }
 
     func connect(to device: DeviceSummary? = nil) async -> Bool {
+        let stops = routeStops
+        // The call that started the connection also renews the route. One that only waited for it does not.
+        let joined = connecting
+        if await connectOnce(to: device) { return true }
+        guard !joined else { return false }
+        // iOS knew this iPhone and then went quiet. A new route clears that, and the saved pairing stays.
+        // A preparation has its own retries, and a call in progress must not lose its route.
+        guard lastFault?.code == DiagnosticFault.checkStalled.code, !connecting, !preparingDDI, !sharingDisplay,
+              !nativePNGPaused, stops == routeStops, !Task.isCancelled else { return false }
+        recordTimeline("connect-renew")
+        let failure = (fault: lastFault, error: lastError)
+        lastFault = nil
+        LoopbackPortFinder.clearRemembered()
+        await resetRoute(pause: 1200)
+        guard stops == routeStops, !connecting, !preparingDDI, !sharingDisplay, !nativePNGPaused, !Task.isCancelled else {
+            if lastFault == nil, !connecting, !preparingDDI { (lastFault, lastError) = failure }
+            return false
+        }
+        return await connectOnce(to: device, direct: true)
+    }
+
+    /// `direct` skips the Bonjour way, which reports a silent iPhone and a lost pairing with the same error.
+    private func connectOnce(to device: DeviceSummary?, direct: Bool = false) async -> Bool {
+        let stops = routeStops
         if connecting {
             let deadline = ContinuousClock.now.advanced(by: .seconds(8))
             while connecting && !Task.isCancelled && ContinuousClock.now < deadline {
@@ -971,11 +1109,18 @@ final class PhoneController {
         // Kick off lo0 Bonjour port lookup and network check concurrently with tunnel startup.
         async let portHintsTask = LoopbackPortFinder.look(timeout: 1.2)
         async let netKindTask = NetworkKind.current()
-        await ensureTunnelUp()
+        let tunnelUp = await ensureTunnelUp()
         // Discovery ends when the tunnel or the network changes. Start it again if it stopped.
         startDiscovery()
         let portHints = await portHintsTask
         lastNetworkKind = await netKindTask
+
+        // Without the tunnel, nothing below can work. Keep the fault that says why.
+        guard tunnelUp else {
+            connecting = false
+            lastError = lastError ?? L10n.t("ctrl.disconnected")
+            return false
+        }
 
         guard !devices.isEmpty else {
             connecting = false
@@ -991,7 +1136,7 @@ final class PhoneController {
         }
 
         // Fast Path 1: Dynamic loopback (`10.7.0.1:<discovered-port>`) via lo0 Bonjour -> cached -> 49152 -> sweep.
-        if let nativeSessions, let pairingPersistence, let activeRoute, tunnelConnected, reachable() == nil {
+        if let nativeSessions, let pairingPersistence, let activeRoute, tunnelConnected, direct || reachable() == nil {
             statusMessage = L10n.t("ctrl.connecting_direct")
             beginBackgroundLease()
             do {
@@ -1027,10 +1172,25 @@ final class PhoneController {
                 recordTimeline("proxy-intercept")
                 endBackgroundLease()
                 return false
+            } catch let e as DeviceHubError where e == .deviceLocked || e == .needsPairing || e == .peerAuthenticationFailed {
+                // iOS answered. Another way to the same service gives the same answer, only later.
+                connecting = false
+                lastFault = Self.mapConnectFault(e)
+                lastError = Self.friendlyConnectError(e)
+                statusMessage = lastError!
+                recordTimeline("loopback-refused")
+                endBackgroundLease()
+                return false
             } catch {
                 NSLog("PhoneDive: dynamic loopback connect failed (\(error)), falling back to Bonjour")
                 recordTimeline("loopback-fallback")
             }
+        }
+
+        guard stops == routeStops else {
+            connecting = false
+            endBackgroundLease()
+            return false
         }
 
         // Fast Path 2 / Fallback: Bonjour discovery (bounded to 5s).
@@ -1044,9 +1204,9 @@ final class PhoneController {
         if let target = reachable() {
             statusMessage = L10n.f("ctrl.connecting_to", target.name)
             beginBackgroundLease()
+            lastTransportMode = "bonjour"
             do {
                 let newSession = try await client.connect(target.id)
-                lastTransportMode = "bonjour"
                 recordTimeline("connected-bonjour")
                 return await attachSession(newSession, name: target.name)
             } catch {
@@ -1055,16 +1215,19 @@ final class PhoneController {
                    e == .developerImageUnavailable || e == .developerImageIncompatible {
                     needsDDIPreparation = true
                 }
-                lastFault = Self.mapConnectFault(error)
-                lastError = Self.friendlyConnectError(error)
-                statusMessage = lastError!
+                noteConnectFailure(error)
                 recordTimeline("bonjour-err")
                 endBackgroundLease()
                 return false
             }
         }
 
-        // Final dynamic loopback retry once tunnel routes settle.
+        // Final dynamic loopback retry once tunnel routes settle. The tunnel can have stopped since the first try.
+        guard stops == routeStops, await ensureTunnelUp() else {
+            connecting = false
+            endBackgroundLease()
+            return false
+        }
         if let nativeSessions, let pairingPersistence, let activeRoute, tunnelConnected {
             beginBackgroundLease()
             do {
@@ -1150,7 +1313,10 @@ final class PhoneController {
         // The developer image is signed and installed inside this session, so wait for the native
         // limit (`PREPARATION_TIMEOUT`, 340 seconds) then. A failure ends the session and this wait,
         // so a longer limit only helps a slow iPhone that still answers.
-        let limit = preparingDDI ? 345 : (keepCaptureOnFailure ? 4 : 12)
+        var limit = preparingDDI ? 345 : (keepCaptureOnFailure ? 4 : 12)
+        #if DEBUG
+        if debugStalls > 0 { debugStalls -= 1; limit = 0 }
+        #endif
         let deadline = ContinuousClock.now.advanced(by: .seconds(limit))
         while !Task.isCancelled && hasSession && ContinuousClock.now < deadline && !isReady {
             try? await Task.sleep(for: .milliseconds(100))
@@ -1158,9 +1324,14 @@ final class PhoneController {
         connecting = false
         guard isReady, !Task.isCancelled else {
             if let error = sessionEndError {
-                lastFault = Self.mapConnectFault(error)
+                noteConnectFailure(error)
                 needsDDIPreparation = lastFault == .ddiMissing
                 recordTimeline(needsDDIPreparation ? "ddi-missing" : "session-start-err")
+            } else if hasSession, !Task.isCancelled, !preparingDDI, !keepCaptureOnFailure {
+                // iOS still says nothing. The native limit for the same silence comes later than this one.
+                lastFault = .checkStalled
+                lastError = L10n.t(DiagnosticFault.checkStalled.messageKey)
+                recordTimeline("session-start-err")
             }
             lastError = lastError ?? L10n.t("ctrl.disconnected")
             statusMessage = lastError!
@@ -1172,6 +1343,22 @@ final class PhoneController {
             return false
         }
         return true
+    }
+
+    #if DEBUG
+    /// The next connections stop as if iOS went silent.
+    @ObservationIgnored var debugStalls = 0
+    #endif
+
+    private func noteConnectFailure(_ error: Error) {
+        lastFault = Self.mapConnectFault(error)
+        lastError = Self.friendlyConnectError(error)
+        // The Bonjour way gives this error for a silent iPhone too. Only the direct way proves a lost pairing.
+        if lastTransportMode == "bonjour", (error as? DeviceHubError) == .peerAuthenticationFailed {
+            lastFault = .checkStalled
+            lastError = L10n.t(DiagnosticFault.checkStalled.messageKey)
+        }
+        statusMessage = lastError!
     }
 
     @ObservationIgnored private var lastLoggedPhase = ""

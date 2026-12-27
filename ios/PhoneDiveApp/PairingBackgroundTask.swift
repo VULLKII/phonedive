@@ -30,7 +30,7 @@ final class PairingBackgroundTask {
     private var onExpired: (@MainActor () -> Void)?
     private var ticker: Task<Void, Never>?
     /// iOS ends a task that reports no progress, and the owner can need minutes in Settings.
-    private static let waitSeconds: Int64 = 600
+    private static let waitSeconds: Int64 = 330
 
     var isRunning: Bool { task != nil || fallbackID != .invalid }
 
@@ -45,8 +45,9 @@ final class PairingBackgroundTask {
                 if self.task != nil {
                     self.releaseFallback()
                 } else {
-                    self.finish(success: false)
+                    // The end of the task can suspend the app, so record the result first.
                     onExpired()
+                    self.finish(success: false)
                 }
             }
         }
@@ -141,8 +142,8 @@ final class PairingBackgroundTask {
                             return
                         }
                         let expired = self.onExpired
-                        self.finish(success: false)
                         expired?()
+                        self.finish(success: false)
                     }
                 }
                 self.releaseFallback()

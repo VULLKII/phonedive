@@ -427,6 +427,13 @@ fn bind_pairing_listener(port: u16)'''),
     if !handshake.services.contains_key(service_name.as_ref()) {
         return Err(developer_image_incompatible());
     }'''),
+    # The report names how long iOS took for each question of a preparation.
+    ('        ImageMounter::connect_rsd(provider, handshake),',
+     '        phone_ddi::timed("mounter", ImageMounter::connect_rsd(provider, handshake)),'),
+    ('        image_mounter.query_developer_mode_status(),',
+     '        phone_ddi::timed("mode", image_mounter.query_developer_mode_status()),'),
+    ('        image_mounter.image_is_present("Personalized"),',
+     '        phone_ddi::timed("lookup", image_mounter.image_is_present("Personalized")),'),
     ('''        Ok(Ok(true)) => Ok(DeveloperReady),
         Ok(Ok(false)) | Ok(Err(IdeviceError::NotFound)) => Err(developer_image_unavailable()),''',
      '''        // iOS 27 can still report a Personalized image after DDI removal.

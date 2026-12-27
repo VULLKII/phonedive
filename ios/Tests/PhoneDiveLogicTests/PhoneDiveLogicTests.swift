@@ -527,18 +527,66 @@ struct LoopbackAndFaultTests {
         #expect(LoopbackPortFinder.remembered(store: store, boot: 1_700_005_000) == nil)
     }
 
-    @Test("VPN loopback filter excludes CLAT 192.0.0.x and PhoneDive's own 10.7.0.2")
+    @Test("VPN loopback filter excludes CLAT 192.0.0.x and PhoneDive's own 10.7.1.1")
     func otherVPNDetection() {
         #expect(!UserVPNLoopbackProbe.isOtherVPN([192, 0, 0, 2]))
-        #expect(!UserVPNLoopbackProbe.isOtherVPN([10, 7, 0, 2]))
+        #expect(!UserVPNLoopbackProbe.isOtherVPN([10, 7, 1, 1]))
+        // Mobile Dive and similar apps use this address.
+        #expect(UserVPNLoopbackProbe.isOtherVPN([10, 7, 0, 2]))
         #expect(UserVPNLoopbackProbe.isOtherVPN([198, 18, 0, 1]))
         #expect(UserVPNLoopbackProbe.isOtherVPN([100, 64, 1, 2]))
+    }
+
+    @Test("Only faults that end the pairing or the preparation undo a finished setup")
+    func finishedSetupStays() {
+        for fault in [DiagnosticFault.pairingStale, .devModeOff, .ddiMissing, .ddiFailed] { #expect(fault.undoesSetup) }
+        for fault in [DiagnosticFault.checkStalled, .deviceLocked, .vpnStart, .vpnDenied, .cellularOnly, .localNetwork] {
+            #expect(!fault.undoesSetup)
+        }
+    }
+
+    @Test("A DNS filter's answer for Apple's signing server is not a public address")
+    func signingServerLookup() {
+        #expect(SigningServer.classify([]) == .dnsFailed)
+        #expect(SigningServer.classify([[17, 1, 2, 3]]) == .dnsPublic)
+        for blocked: [UInt8] in [[0, 0, 0, 0], [127, 0, 0, 1], [10, 0, 0, 1], [192, 168, 1, 1], [198, 18, 0, 4], [172, 20, 0, 1]] {
+            #expect(SigningServer.classify([blocked]) == .dnsPrivate)
+        }
+        let loopback = [UInt8](repeating: 0, count: 15) + [1]
+        #expect(SigningServer.classify([loopback]) == .dnsPrivate)
+        #expect(SigningServer.classify([loopback, [17, 1, 2, 3]]) == .dnsPublic)
+        #expect(SigningServer.classify([[0x26, 0x20] + [UInt8](repeating: 1, count: 14)]) == .dnsPublic)
+    }
+
+    @Test("The report keeps the time of each iOS check and drops anything else")
+    func reportProbes() {
+        func report(_ probes: String) -> String {
+            DiagnosticsReport.build(fault: .ddiFailed, routeMode: "PhoneDive Tunnel", network: .wifi, port: 49152,
+                                    devMode: true, transport: "", steps: [], probes: probes)
+        }
+        #expect(report("mounter=12 lookup=29001").contains("iOS checks (ms): mounter=12 lookup=29001"))
+        #expect(!report("SECRET mounter=x /private/path=3").contains("SECRET"))
+        #expect(!report("").contains("iOS checks"))
+    }
+
+    @Test("Every fault has its text in English and Arabic")
+    func faultStringsExist() throws {
+        let app = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appending(path: "PhoneDiveApp/Resources")
+        for language in ["en", "ar"] {
+            let url = app.appending(path: "\(language).lproj/Localizable.strings")
+            let strings = try #require(NSDictionary(contentsOf: url) as? [String: String])
+            for code in [10, 11, 12, 13, 14, 20, 21, 30, 31, 32, 33, 35, 38, 40, 41, 42] {
+                for part in ["title", "msg", "steps"] { #expect(strings["fault.pd\(code).\(part)"]?.isEmpty == false, "\(language) \(code) \(part)") }
+            }
+            for part in ["title", "detail", "button"] { #expect(strings["setup.finish.\(part)"] != nil) }
+        }
     }
 
     @Test("Diagnostic faults have unique stable PD codes and clean redacted reports")
     func faultCodesAndReport() {
         let all: [DiagnosticFault] = [
-            .localNetwork, .pairWiFi, .pairTimeout, .pairRejected, .vpnStart,
+            .localNetwork, .pairWiFi, .pairTimeout, .pairRejected, .pairLocked, .vpnDenied, .vpnStart, .checkStalled,
             .cellularOnly, .controlsNotRunning, .proxyIntercept, .pairingStale,
             .deviceLocked, .devModeOff, .ddiMissing, .ddiFailed, .busyController,
             .sessionAccount, .sessionSharing, .sessionMicrophone, .sessionControls,

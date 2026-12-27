@@ -28,29 +28,27 @@ public final class CellUseTunnelController {
         cancelled = false
         defer { busy = false }
 
-        let saved = try await NETunnelProviderManager.loadAllFromPreferences()
+        // A running tunnel that this process did not start is left from an earlier run of the app, which
+        // iOS closed. iOS can stop it seconds later, so a new connection through it fails. Replace it.
+        let inherited = self.manager == nil
+        let known = try await ownManager()
         try checkCancellation()
-        let matches = saved.filter {
-            ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier
-                == providerBundleIdentifier
-        }
-        guard matches.count <= 1 else { throw TunnelError.invalidConfiguration }
-        let manager = matches.first ?? NETunnelProviderManager()
+        let isNew = known == nil
+        let manager = known ?? NETunnelProviderManager()
         self.manager = manager
+        if inherited, Self.isActive(manager.connection.status) {
+            manager.connection.stopVPNTunnel()
+            try await waitUntilStopped(manager)
+        }
         let existing = manager.protocolConfiguration as? NETunnelProviderProtocol
         let existingConfiguration = try? TunnelConfiguration(providerValues: existing?.providerConfiguration)
         // A previous connection can still be stopping when the host retries.
         // Wait for that same profile rather than asking the user to retry again.
         if manager.connection.status == .disconnecting {
-            let deadline = ContinuousClock.now.advanced(by: .seconds(15))
-            while manager.connection.status == .disconnecting {
-                try checkCancellation()
-                guard ContinuousClock.now < deadline else { throw TunnelError.connectionTimedOut }
-                try await Task.sleep(for: .milliseconds(150))
-            }
+            try await waitUntilStopped(manager)
         }
         let state = manager.connection.status
-        if state == .connected || state == .connecting || state == .reasserting {
+        if Self.isActive(state) {
             guard existingConfiguration == configuration else { throw TunnelError.configurationInUse }
             try await waitUntilConnected(manager)
             startLeaseRenewal()
@@ -67,7 +65,17 @@ public final class CellUseTunnelController {
         manager.localizedDescription = displayName
         manager.isEnabled = true
         manager.isOnDemandEnabled = false
-        try await manager.saveToPreferences()
+        do {
+            try await manager.saveToPreferences()
+        } catch {
+            // For a new profile, iOS asks the owner here.
+            if isNew {
+                self.manager = nil
+                let detail = error as NSError
+                throw TunnelError.profileNotSaved(domain: detail.domain, code: detail.code)
+            }
+            throw error
+        }
         try checkCancellation()
         // Reload the saved configuration before requesting its connection.
         try await manager.loadFromPreferences()
@@ -79,6 +87,38 @@ public final class CellUseTunnelController {
         } catch {
             manager.connection.stopVPNTunnel()
             throw error
+        }
+    }
+
+    /// True when this app already has its VPN profile in Settings. Other apps' profiles do not count.
+    public func hasProfile() async throws -> Bool {
+        try await ownManager() != nil
+    }
+
+    /// True when this app's tunnel runs, also one that an earlier run of the app started.
+    public func ownTunnelRuns() async -> Bool {
+        guard let own = try? await ownManager() else { return false }
+        return Self.isActive(own.connection.status)
+    }
+
+    private func ownManager() async throws -> NETunnelProviderManager? {
+        let own = try await NETunnelProviderManager.loadAllFromPreferences().filter {
+            ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier
+                == providerBundleIdentifier
+        }
+        return own.first { Self.isActive($0.connection.status) } ?? own.first
+    }
+
+    private static func isActive(_ status: NEVPNStatus) -> Bool {
+        status == .connected || status == .connecting || status == .reasserting
+    }
+
+    private func waitUntilStopped(_ manager: NETunnelProviderManager) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(15))
+        while Self.isActive(manager.connection.status) || manager.connection.status == .disconnecting {
+            try checkCancellation()
+            guard ContinuousClock.now < deadline else { throw TunnelError.connectionTimedOut }
+            try await Task.sleep(for: .milliseconds(150))
         }
     }
 

@@ -251,7 +251,6 @@ final class PhoneDiveAgent {
         }
         guard generation == sessionGeneration, !Task.isCancelled else { return }
         guard controller.isReady || startingInPlace else {
-            checkedDevice = nil
             errorBanner = controller.lastError ?? loc("status.ready_no_control")
             setPhase(.error, status: loc("status.ready_no_control"))
             return
