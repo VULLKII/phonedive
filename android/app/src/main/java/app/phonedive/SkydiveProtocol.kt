@@ -75,7 +75,9 @@ object SkydiveLaunchName {
 sealed class SkydiveGesture {
     data class Tap(val x: Double, val y: Double) : SkydiveGesture()
     data class Hold(val x: Double, val y: Double, val seconds: Double) : SkydiveGesture()
-    data class Drag(val x1: Double, val y1: Double, val x2: Double, val y2: Double, val durationSec: Double) : SkydiveGesture()
+    /** [via] holds the points between start and end of a drawn line. */
+    data class Drag(val x1: Double, val y1: Double, val x2: Double, val y2: Double, val durationSec: Double,
+        val via: List<SkydivePoint> = emptyList()) : SkydiveGesture()
     data class Text(val value: String) : SkydiveGesture()
     data object Enter : SkydiveGesture()
     data object Erase : SkydiveGesture()
@@ -91,7 +93,8 @@ sealed class SkydiveGesture {
             return when (this) {
                 is Hold -> good(x, y) && seconds in 0.9..5.0
                 is Tap -> good(x, y)
-                is Drag -> good(x1, y1) && good(x2, y2) && durationSec in 0.15..0.65 && (x1 != x2 || y1 != y2)
+                is Drag -> good(x1, y1) && good(x2, y2) && durationSec in 0.15..0.65 &&
+                    via.all { good(it.x, it.y) } && (x1 != x2 || y1 != y2 || via.isNotEmpty())
                 is Text -> !SkydiveLaunchName.reserved(value) &&
                     value.toByteArray(Charsets.UTF_8).size in 1..4096 &&
                     value.none { Character.isISOControl(it) && !it.isWhitespace() }
@@ -129,7 +132,7 @@ sealed class SkydiveAction {
     data class Tap(val point: SkydivePoint) : SkydiveAction()
     data class Hold(val point: SkydivePoint, val seconds: Double) : SkydiveAction()
     data class OpenLink(val point: SkydivePoint) : SkydiveAction()
-    data class Drag(val from: SkydivePoint, val to: SkydivePoint, val durationSec: Double) : SkydiveAction()
+    data class Drag(val from: SkydivePoint, val to: SkydivePoint, val durationSec: Double, val via: List<SkydivePoint> = emptyList()) : SkydiveAction()
     data class Type(val text: String) : SkydiveAction()
     data class Key(val name: String) : SkydiveAction()
 
@@ -143,7 +146,7 @@ sealed class SkydiveAction {
             is Hold -> SkydiveGesture.Hold(point.x, point.y, seconds)
             is Tap -> SkydiveGesture.Tap(point.x, point.y)
             is OpenLink -> SkydiveGesture.Tap(point.x, point.y)
-            is Drag -> SkydiveGesture.Drag(from.x, from.y, to.x, to.y, durationSec)
+            is Drag -> SkydiveGesture.Drag(from.x, from.y, to.x, to.y, durationSec, via)
             is Type -> SkydiveGesture.Text(text)
             is Key -> when (name) {
                 "enter" -> SkydiveGesture.Enter
@@ -200,12 +203,14 @@ class SkydiveCursor(val width: Int, val height: Int) {
     private var pointedAt = Double.NEGATIVE_INFINITY
     private var contactStart: SkydivePoint? = null
     private var contactBegan: Double = 0.0
+    private val contactPath = ArrayList<SkydivePoint>()
 
     fun reset() {
         point = null
         pointedAt = Double.NEGATIVE_INFINITY
         contactStart = null
         contactBegan = 0.0
+        contactPath.clear()
     }
 
     private fun number(value: Any?): Double? {
@@ -331,6 +336,7 @@ class SkydiveCursor(val width: Int, val height: Int) {
             "computer.move", "computer.click" -> {
                 val next = position(body, point)
                 point = next
+                if (kind == "computer.move" && contactStart != null) contactPath += next
                 pointedAt = if (kind == "computer.move" && contactStart == null) nowSec else Double.NEGATIVE_INFINITY
                 if (kind == "computer.move") SkydiveCommand.Position
                 else SkydiveCommand.Action(if (link) SkydiveAction.OpenLink(next) else SkydiveAction.Tap(next))
@@ -347,6 +353,7 @@ class SkydiveCursor(val width: Int, val height: Int) {
                 if (direct || (!body.has("to") && !body.has("x") && !body.has("y"))) {
                     contactStart = from
                     contactBegan = nowSec
+                    contactPath.clear()
                     point = from
                     SkydiveCommand.Position
                 } else {
@@ -364,7 +371,10 @@ class SkydiveCursor(val width: Int, val height: Int) {
                 contactStart = null
                 point = end
                 val duration = nowSec - contactBegan
-                if (start == end) SkydiveCommand.Action(SkydiveAction.Hold(end, duration.coerceIn(0.9, 5.0)))
+                val via = contactPath.toList().let { if (it.lastOrNull() == end) it.dropLast(1) else it }
+                contactPath.clear()
+                if (via.isNotEmpty()) SkydiveCommand.Action(SkydiveAction.Drag(start, end, duration.coerceIn(0.18, 0.55), via))
+                else if (start == end) SkydiveCommand.Action(SkydiveAction.Hold(end, duration.coerceIn(0.9, 5.0)))
                 else swipe(start, end, duration.coerceIn(0.18, 0.55))
             }
             "computer.scroll" -> {
@@ -815,6 +825,8 @@ object SkydiveInstructions {
             append("Work fast. When you know the next steps and none needs a new screen, send them together in one batch, in order. Never add computer.wait, computer.sleep or computer.inspect between steps: every change on screen reaches you by itself within a fraction of a second.\n")
             append("To open or switch to any installed app, send one computer.text command containing exactly [[skydive:open:App Name]] with the app's display name, e.g. [[skydive:open:Calculator]]. It works from anywhere. Never type it character by character. Wait for the new screen after switching. For Home send computer.press with key home. For the app switcher use computer.hotkey named app_switcher. For a screenshot use computer.hotkey named screenshot.\n")
             append("Tap with computer.click at visible centers in absolute screen pixels from the top left. Tap a text field first, then enter text with computer.text, and send Return in the same batch when it only submits a search. For a menu, use computer.move, computer.drag and computer.release without moving between them. Point computer.move at the middle of the intended panel first. Scroll with computer.scroll, negative dy for later content: 2 for a small adjustment, 8 for a quarter screen, 20 for a large scroll. When the target is far away, send up to three scrolls in one batch, but never a tap after a scroll in the same batch. Use computer.drag for a specific swipe.\n")
+            append("To draw, send each curved line as computer.move to its start, computer.drag without a target, a computer.move for every point along the line, then computer.release. Use many points for smooth curves and send the whole drawing in one batch of at most 100 commands. Leave room below the app's toolbar.\n")
+            append("Some panels, such as a color picker, turn the whole app black with a message like \"App content hidden from screen share\". That is Android's privacy protection, not an error. PhoneDive closes such a panel for you. Then finish the task another way, without opening it again: use the current color or brush, or another button. If a sign-in or password screen is black, ask the owner to complete it.\n")
             append("Answer with computer.ink and text1, briefly.$langHint$voice End a question with a question mark. The owner replies by voice or in writing, sometimes after a minute, and may leave the app you were in to do it. Afterwards open that app again and continue. Stay on the call while you wait and after you finish. Use computer.hangup only when they say to end the call.$before")
         }
     }

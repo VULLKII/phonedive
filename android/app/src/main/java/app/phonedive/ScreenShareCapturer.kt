@@ -63,6 +63,9 @@ class ScreenShareCapturer(
         true
     }
 
+    /** Sends the current picture again. A still screen gives no new pictures by itself. */
+    fun repeatFrame() = helper.forceFrame()
+
     fun stop() = onCaptureThread {
         helper.stopListening()
         if (display != null) observer.onCapturerStopped()

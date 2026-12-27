@@ -125,6 +125,7 @@ class SkydiveClient(
     @Volatile private var fenceAtSec = 0.0
     @Volatile private var switchedAtSec = 0.0
     @Volatile private var movedAtSec = 0.0
+    private var movedByDrag = false
     private var lastFrameHash = 0L
     private var checking = false
     private var accepted = false
@@ -239,6 +240,7 @@ class SkydiveClient(
         flushJob?.cancel(); flushJob = null
         quietJob?.cancel(); quietJob = null
         framePumpJob?.cancel(); framePumpJob = null
+        hiddenJob?.cancel(); hiddenJob = null
         ttsJob?.cancel(); ttsJob = null
         sessionMic.reset()
         synchronized(outbox) { outbox.clear() }
@@ -593,6 +595,7 @@ class SkydiveClient(
                     override fun onFrameCaptured(frame: org.webrtc.VideoFrame) {
                         val sink = activeVideoSink
                         if (active && !closed && sink != null) {
+                            measureBlack(frame)
                             sink.onFrameCaptured(frame)
                             val t = nowSec()
                             sentAtSec = t
@@ -712,6 +715,85 @@ class SkydiveClient(
         fenceAtSec = nowSec()
         wantedFrame = true
         frameSignal.trySend(Unit)
+        screenCapturer?.repeatFrame()
+    }
+
+    /** With a real screen share the picture is always current, so an old time stamp only means that nothing moved. */
+    private suspend fun refreshFrameTime() {
+        val capturer = screenCapturer ?: return
+        if (nowSec() - sentAtSec < SkydiveGate.MAX_FRAME_AGE_SEC) return
+        capturer.repeatFrame()
+        val until = nowSec() + 0.3
+        while (active && !closed && nowSec() < until && nowSec() - sentAtSec >= SkydiveGate.MAX_FRAME_AGE_SEC) delay(10)
+    }
+
+    /** The answer card belongs to PhoneDive and holds the focus. It must go before the model can act on the app below. */
+    private suspend fun closeAnswerCard() {
+        if (!svc.overlay.closeAnswer()) return
+        if (svc.frontApp() == svc.packageName) return
+        val until = SystemClock.uptimeMillis() + 400
+        while (svc.rootInActiveWindow?.packageName?.toString().let { it == null || it == svc.packageName } &&
+            SystemClock.uptimeMillis() < until) delay(20)
+    }
+
+    // ---- Apps that Android hides from the screen share ----
+
+    private val hiddenApps = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val blackShare = java.util.concurrent.atomic.AtomicReference<CompletableDeferred<Double>?>(null)
+    @Volatile private var actedIn: String? = null
+    @Volatile private var actedAtSec = 0.0
+    private var hiddenJob: Job? = null
+
+    override fun onHiddenFromShare() {
+        val app = svc.frontApp() ?: return
+        L.i(TAG, "skydive: Android hides $app from the screen share")
+        hiddenApps += app
+        checkHidden(app, waitMs = 0, certain = true)
+    }
+
+    private fun checkHidden(before: String?, waitMs: Long, certain: Boolean = false) {
+        hiddenJob?.cancel()
+        hiddenJob = scope.launch {
+            delay(waitMs)
+            val app = svc.frontApp()
+            if (app == null || app !in hiddenApps || (!certain && !isBlack())) return@launch
+            val hasPassword = svc.screen.tree(forceFresh = true).elements.any { it.node.isPassword }
+            val opened = nowSec() - actedAtSec < 4.0 && actedIn == before
+            if (opened && HiddenScreen.shouldGoBack(before, app, hasPassword)) {
+                svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+                delay(500)
+                val solved = !isBlack()
+                L.i(TAG, "skydive: went back from the hidden screen, visible=$solved")
+                viewRevision += 1
+                changeView(viewRevision, nowSec())
+                if (solved) {
+                    svc.overlay.agentText(uiRes.getString(R.string.hidden_closed))
+                    return@launch
+                }
+            }
+            svc.overlay.agentText(uiRes.getString(R.string.hidden_stays), 7000)
+        }
+    }
+
+    private suspend fun isBlack(): Boolean {
+        val capturer = screenCapturer ?: return false
+        val answer = CompletableDeferred<Double>()
+        blackShare.set(answer)
+        capturer.repeatFrame()
+        return (withTimeoutOrNull(600) { answer.await() } ?: 0.0) >= HiddenScreen.BLACK_SHARE
+    }
+
+    /** Runs on the capture thread, and only when [isBlack] asks. */
+    private fun measureBlack(frame: VideoFrame) {
+        val answer = blackShare.getAndSet(null) ?: return
+        val b = frame.buffer
+        // The answer card can cover the top of the screen, so only the part below it counts.
+        val top = b.height * 3 / 10
+        val small = b.cropAndScale(0, top, b.width, b.height - top, 90, 140)
+        val yuv = small.toI420()
+        small.release()
+        answer.complete(if (yuv == null) 0.0 else HiddenScreen.blackShare(yuv.dataY, yuv.strideY, yuv.width, yuv.height))
+        yuv?.release()
     }
 
     private fun confirmFrameSoon() {
@@ -731,6 +813,7 @@ class SkydiveClient(
         val asked = nowSec()
         wantedFrame = true
         frameSignal.trySend(Unit)
+        screenCapturer?.repeatFrame()
         while (active && !closed && nowSec() - asked < 0.45) {
             if (captureAtSec > (if (chained) lift else asked)) {
                 L.i(TAG, "PD_METRIC scroll_wait_ms=${((nowSec() - lift) * 1000).toInt()}")
@@ -918,12 +1001,20 @@ class SkydiveClient(
                 }
                 "computer.annotations.clear" -> ok = true
                 else -> {
+                    refreshFrameTime()
                     val now = nowSec()
-                    if (!checking && active && entryView == scene.view && scene.admits(arrival) &&
-                        arrival >= fenceAtSec &&
-                        !(arrival < movedAtSec && type != "computer.scroll") &&
-                        sentAtSec > 0.0 && now - sentAtSec < 3.0 && now - arrival < 5.0
-                    ) {
+                    val refusal = if (!active) "the call is over" else SkydiveGate.timing(
+                        checking = checking,
+                        sameView = entryView == scene.view && scene.admits(arrival),
+                        afterFence = arrival >= fenceAtSec,
+                        movedSince = SkydiveGate.plannedBeforeMove(arrival, movedAtSec, movedByDrag, type),
+                        frameAgeSec = now - sentAtSec,
+                        // A long drawing takes more than five seconds, so each line starts the time again.
+                        commandAgeSec = now - if (movedByDrag) maxOf(arrival, movedAtSec) else arrival,
+                    )
+                    if (refusal != null) {
+                        L.i(TAG, "skydive: refused $type: $refusal")
+                    } else {
                         val cmd = runCatching { synchronized(cursorLock) { cursor.decode(body, now) } }.getOrNull()
                         if (cmd != null) {
                             when (cmd) {
@@ -944,29 +1035,38 @@ class SkydiveClient(
                                         val isDrag = g.isDrag
                                         scrolling = isDrag
                                         try {
+                                            closeAnswerCard()
                                             onState(AgentState.ACTING, g.summary)
                                             val dispatchAt = SystemClock.uptimeMillis()
                                             val app = svc.rootInActiveWindow?.packageName?.toString()
-                                            val navAction = g is SkydiveGesture.Home || g is SkydiveGesture.Open ||
+                                            val leaves = g is SkydiveGesture.Home || g is SkydiveGesture.Open ||
                                                 g is SkydiveGesture.Switcher || g is SkydiveGesture.Spotlight
-                                            val targetAllowed = app != null && app != svc.packageName &&
-                                                (navAction || app != "com.android.systemui")
-                                            if (targetAllowed) {
+                                            val blocked = SkydiveGate.target(app, svc.packageName, leaves)
+                                            if (blocked != null) {
+                                                L.i(TAG, "skydive: refused $type: $blocked")
+                                            } else {
+                                                actedIn = app
+                                                actedAtSec = nowSec()
                                                 ok = svc.executor.executeSkydiveGesture(g)
+                                                if (ok && !leaves && app in hiddenApps) checkHidden(app, waitMs = 600)
                                                 L.i(TAG, "PD_METRIC dispatch_ms=${SystemClock.uptimeMillis() - dispatchAt} ok=${if (ok) 1 else 0}")
                                             }
                                         } finally {
                                             scrolling = false
                                         }
                                         if (g is SkydiveGesture.Tap && ok) lastTapAtMs = SystemClock.uptimeMillis()
-                                        if (isDrag) movedAtSec = nowSec()
+                                        if (isDrag) {
+                                            movedAtSec = nowSec()
+                                            movedByDrag = type != "computer.scroll"
+                                        }
                                         if (ok) {
                                             strikes = 0
                                             usedAtSec = nowSec()
                                             line.moved()
                                             if (isDrag) {
                                                 val next = actions.getOrNull(index + 1)?.optJSONObject("command")
-                                                settleAfterScroll(ScrollSequence.continues(body, next))
+                                                val drawing = movedByDrag && next?.optString("type") in setOf("computer.move", "computer.drag")
+                                                if (!drawing) settleAfterScroll(ScrollSequence.continues(body, next))
                                             } else confirmFrameSoon()
                                             if (g is SkydiveGesture.Open ||
                                                 g is SkydiveGesture.Home ||

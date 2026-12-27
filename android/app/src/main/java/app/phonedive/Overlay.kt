@@ -319,6 +319,13 @@ class Overlay(private val svc: AgentService) {
 
     fun hideAnswer() = main.post { hideAnswerNow() }
 
+    /** The card takes the focus from the app below it. Returns true when a card was open. */
+    suspend fun closeAnswer(): Boolean = withContext(Dispatchers.Main) {
+        val open = answerCard != null
+        hideAnswerNow()
+        open
+    }
+
     // ---- Inline Command & Mic-Mode Bar (swipe pill left OR tap pill in Silent Type mode) ----
 
     fun toggleCommandBar() = main.post { if (commandBar != null) hideCommandBarNow() else showCommandBarNow() }

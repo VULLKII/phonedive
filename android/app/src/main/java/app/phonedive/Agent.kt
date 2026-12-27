@@ -304,6 +304,8 @@ class Agent(private val svc: AgentService) {
         handle(q)
     }
 
+    fun onHiddenFromShare() { liveClient?.onHiddenFromShare() }
+
     /** Main entry point for spoken, typed, assistant, widget, and text-selection requests. */
     fun handle(text: String) {
         if (!svc.sessionOn) return

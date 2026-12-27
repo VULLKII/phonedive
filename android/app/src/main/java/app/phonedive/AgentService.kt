@@ -64,6 +64,22 @@ class AgentService : AccessibilityService(), Voice.Listener {
     var sessionOn = false
         private set
 
+    /** Android's own message when it hides an app from a screen share, in the language of the phone. */
+    private val hiddenFromShareText: String?
+        get() = runCatching {
+            val res = android.content.res.Resources.getSystem()
+            res.getString(res.getIdentifier("screen_not_shared_sensitive_content", "string", "android"))
+        }.getOrNull()
+
+    /** The app below PhoneDive's own card and pill. */
+    fun frontApp(): String? {
+        val root = rootInActiveWindow?.packageName?.toString()
+        if (root != null && root != packageName) return root
+        return runCatching { windows }.getOrDefault(emptyList())
+            .filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+            .maxByOrNull { it.layer }?.root?.packageName?.toString() ?: root
+    }
+
     fun isDeviceInteractiveAndUnlocked(): Boolean {
         val km = getSystemService(android.app.KeyguardManager::class.java)
         val pm = getSystemService(android.os.PowerManager::class.java)
@@ -204,6 +220,13 @@ class AgentService : AccessibilityService(), Voice.Listener {
         lastEventAt = SystemClock.uptimeMillis()
         when (event.eventType) {
             AccessibilityEvent.TYPE_TOUCH_INTERACTION_START -> agent.userTouched()
+            AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED -> {
+                val hidden = hiddenFromShareText
+                if (sessionOn && hidden != null && event.className == "android.widget.Toast" && event.text.any { it?.toString() == hidden }) {
+                    agent.onHiddenFromShare()
+                }
+                return
+            }
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 windowSerial++
                 contentSerial++

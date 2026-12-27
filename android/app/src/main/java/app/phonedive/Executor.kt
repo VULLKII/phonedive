@@ -23,6 +23,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
+import kotlin.math.roundToInt
 
 class Outcome(val ok: Boolean, val note: String)
 
@@ -765,7 +766,11 @@ class Executor(private val svc: AgentService) {
                 if (ok) svc.overlay.ripple(x, y)
                 ok
             }
-            is SkydiveGesture.Drag -> {
+            is SkydiveGesture.Drag -> if (gesture.via.isNotEmpty()) {
+                val points = listOf(SkydivePoint(gesture.x1, gesture.y1)) + gesture.via + SkydivePoint(gesture.x2, gesture.y2)
+                val line = StrokeGeometry.polyline(points.flatMap { listOf((it.x * 1000).roundToInt(), (it.y * 1000).roundToInt()) }, w.toFloat(), h.toFloat())
+                line.size >= 2 && dispatchPath(line)
+            } else {
                 val x1 = (gesture.x1.toFloat() * (w - 1)).coerceIn(1f, w - 2f)
                 val y1 = (gesture.y1.toFloat() * (h - 1)).coerceIn(1f, h - 2f)
                 val x2 = (gesture.x2.toFloat() * (w - 1)).coerceIn(1f, w - 2f)

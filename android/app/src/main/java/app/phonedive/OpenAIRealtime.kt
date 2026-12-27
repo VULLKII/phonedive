@@ -47,6 +47,8 @@ interface LiveSession {
     fun confirmTapped(yes: Boolean)
     fun pushScreenIfChanged(force: Boolean = false)
     fun stopPlayback()
+    /** Android just hid the front app from the screen share. */
+    fun onHiddenFromShare() {}
     fun close()
 }
 

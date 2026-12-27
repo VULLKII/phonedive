@@ -380,6 +380,8 @@
     <string name="test_passed">تم التحقق من النقرة</string>
     <string name="share_cancelled">أُلغيت المشاركة. لم تبدأ جلسة.</string>
     <string name="share_failed">تعذرت مشاركة الشاشة. أوقف أي مشاركة أخرى وحاول مجددًا.</string>
+    <string name="hidden_closed">أندرويد يخفي هذه اللوحة أثناء مشاركة الشاشة، فأغلقتها.</string>
+    <string name="hidden_stays">أندرويد يخفي هذه الشاشة أثناء المشاركة. أغلقها أو أكملها بنفسك، ثم أستطيع المتابعة.</string>
     <string name="share_stopped">توقفت مشاركة الشاشة فانتهت الجلسة.</string>
     <string name="quiet_ended">انتهت الجلسة بعد دقيقتين من الهدوء.</string>
     <string name="allow_screens">استخدام لقطات شاشة متقطعة</string>

@@ -380,6 +380,8 @@
     <string name="test_passed">Tap verified</string>
     <string name="share_cancelled">Sharing cancelled. No session started.</string>
     <string name="share_failed">Could not share the screen. Stop any other sharing and try again.</string>
+    <string name="hidden_closed">Android hides this panel while your screen is shared, so I closed it.</string>
+    <string name="hidden_stays">Android hides this screen while it is shared. Close it or finish it yourself, then I can continue.</string>
     <string name="share_stopped">Screen sharing stopped, so the session ended.</string>
     <string name="quiet_ended">Session ended after 2 quiet minutes.</string>
     <string name="allow_screens">Use occasional screenshots</string>
