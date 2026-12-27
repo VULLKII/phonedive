@@ -72,6 +72,7 @@ class MainActivity : Activity() {
     private lateinit var privacyLine: TextView
     private var practiceStarted = false
     private lateinit var setupBanner: LinearLayout
+    private lateinit var updateBox: LinearLayout
     private lateinit var cockpitMain: LinearLayout
     private var showKeyEntry = false
     private var pendingRequest: String? = null
@@ -237,6 +238,8 @@ class MainActivity : Activity() {
             clipToPadding = false
         }
         cockpitPage.addView(setupBanner, lp(bottom = 14))
+        updateBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE; clipChildren = false; clipToPadding = false }
+        cockpitPage.addView(updateBox, 0, lp())
         // The main controls show only after the required setup steps.
         cockpitMain = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -552,6 +555,7 @@ class MainActivity : Activity() {
         advancedBody.addView(noteCard)
 
         settingsPage.addView(advancedBody)
+        settingsPage.addView(setupLink(getString(R.string.update_check, BuildConfig.VERSION_NAME)) { checkForUpdate(asked = true) }, lp(top = 14))
         root.addView(settingsPage)
 
         pageScroll = ScrollView(this).apply {
@@ -754,6 +758,7 @@ class MainActivity : Activity() {
         AgentService.onStateChanged = { runOnUiThread { refresh() } }
         memory.load()
         refresh()
+        checkForUpdate()
     }
 
     override fun onPause() {
@@ -814,6 +819,7 @@ class MainActivity : Activity() {
         })
 
         renderSetupBanner(access, mic)
+        renderUpdateCard()
         val homeReady = on || !setupRequired(access, mic)
         cockpitMain.visibility = if (homeReady) View.VISIBLE else View.GONE
         dock.visibility = if (homeReady && !showingSettings) View.VISIBLE else View.GONE
@@ -852,6 +858,7 @@ class MainActivity : Activity() {
         TEST(R.string.test_title),
         MIC(R.string.setup_step_mic),
         AI(R.string.setup_step_ai),
+        BLOCK(R.string.setup_step_block),
         ACCESS(R.string.setup_step_access),
     }
 
@@ -860,6 +867,7 @@ class MainActivity : Activity() {
 
     /** The required steps in order. Type Only mode needs no microphone. */
     private fun setupSteps(access: Boolean, mic: Boolean): List<Pair<SetupStep, Boolean>> = buildList {
+        if (RestrictedSettings.mayBlock(this@MainActivity)) add(SetupStep.BLOCK to (access || prefs.restrictedStage >= 2))
         add(SetupStep.ACCESS to access)
         if (repeatTap) add(SetupStep.TEST to false)
         add(SetupStep.AI to prefs.hasActiveCredentials)
@@ -1017,9 +1025,14 @@ class MainActivity : Activity() {
                     addView(setupLink(getString(R.string.setup_ai_more)) { showMoreAi = true; refresh() })
                 }
             }
-            SetupStep.ACCESS -> if (RestrictedSettings.mayBlock(this@MainActivity)) addRestrictedSteps() else {
+            SetupStep.BLOCK -> addBlockStep()
+            SetupStep.ACCESS -> {
                 addView(setupDetail(getString(R.string.setup_access_desc) + samsungHint()), lp(bottom = 10))
+                addGuidePicture(R.drawable.guide_switch, R.string.setup_access_desc)
                 addView(pillButton(getString(R.string.btn_open_accessibility), accentBlue) { openAccessibilitySettings() })
+                if (RestrictedSettings.mayBlock(this@MainActivity)) {
+                    addView(setupLink(getString(R.string.setup_block_again)) { prefs.restrictedStage = 0; refresh() }, lp(top = 6))
+                }
             }
         }
     }
@@ -1083,38 +1096,81 @@ class MainActivity : Activity() {
 
     /**
      * Android blocks the Accessibility switch of an app from a website. App info shows "Allow restricted settings"
-     * only after the user has tapped the blocked switch, so the order of these steps matters.
+     * only after the user has tapped the blocked switch, so the order of the two parts matters.
      */
-    private fun LinearLayout.addRestrictedSteps() {
-        val stage = prefs.restrictedStage
-        addView(setupDetail(getString(R.string.setup_restricted_desc)), lp(bottom = 10))
-        listOf(R.string.setup_restricted_1, R.string.setup_restricted_2, R.string.setup_restricted_3).forEachIndexed { i, res ->
+    private fun LinearLayout.addBlockStep() {
+        val tapped = prefs.restrictedStage > 0
+        addView(setupDetail(getString(R.string.setup_block_desc)), lp(bottom = 12))
+        addView(TextView(this@MainActivity).apply {
+            text = getString(R.string.setup_block_part, if (tapped) 2 else 1)
+            textSize = 12.5f; setTextColor(accentBlueDeep); setTypeface(typeface, Typeface.BOLD)
+        }, lp(bottom = 4))
+        val steps = if (tapped) R.string.setup_block_allow else R.string.setup_block_tap
+        addView(TextView(this@MainActivity).apply {
+            text = getString(steps) + if (tapped) "" else samsungHint()
+            textSize = 14.5f; setLineSpacing(dp(3f).toFloat(), 1f); setTextColor(textPrimary)
+        }, lp(bottom = 10))
+        addGuidePicture(if (tapped) R.drawable.guide_block_allow else R.drawable.guide_block_tap, steps)
+        // The stage goes up when the user leaves for Settings. The next part shows when PhoneDive is open again.
+        addView(pillButton(getString(if (tapped) R.string.link_open_app_info else R.string.btn_open_accessibility), accentBlue) {
+            prefs.restrictedStage = if (tapped) 2 else 1
+            Toast.makeText(this@MainActivity, steps, Toast.LENGTH_LONG).show()
+            if (tapped) openAppInfo() else openAccessibilitySettings()
+        })
+        if (tapped) addView(setupLink(getString(R.string.setup_block_no_menu)) { prefs.restrictedStage = 0; refresh() }, lp(top = 6))
+    }
+
+    /** A marked screenshot of the Settings screen that the user sees next. */
+    private fun LinearLayout.addGuidePicture(picture: Int, description: Int) {
+        addView(ImageView(this@MainActivity).apply {
+            setImageResource(picture)
+            adjustViewBounds = true
+            contentDescription = getString(description)
+            background = rounded(Color.WHITE, 14f)
+            foreground = rounded(Color.TRANSPARENT, 14f, strokeSubtle)
+            clipToOutline = true
+        }, lp(bottom = 4))
+        addView(setupDetail(getString(R.string.setup_picture_note)).apply { textSize = 11.5f }, lp(bottom = 10))
+    }
+
+    /** Asks GitHub for the newest version at most twice a day, or at once when the user asks. */
+    private fun checkForUpdate(asked: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!asked && now - prefs.updateCheckedAt < Updates.CHECK_EVERY_MS) return
+        scope.launch {
+            val latest = Updates.latest()
+            if (latest != null) {
+                prefs.updateCheckedAt = now
+                prefs.latestVersion = latest
+                if (asked) prefs.laterVersion = ""
+                renderUpdateCard()
+            }
+            if (asked) Toast.makeText(this@MainActivity, getString(when {
+                latest == null -> R.string.update_no_answer
+                Updates.isNewer(latest, BuildConfig.VERSION_NAME) -> R.string.update_title
+                else -> R.string.update_none
+            }, latest), Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun renderUpdateCard() {
+        updateBox.removeAllViews()
+        val latest = prefs.latestVersion
+        val show = Updates.isNewer(latest, BuildConfig.VERSION_NAME) && prefs.laterVersion != latest &&
+            AgentService.instance?.sessionOn != true
+        updateBox.visibility = if (show) View.VISIBLE else View.GONE
+        if (!show) return
+        updateBox.addView(card().apply {
             addView(TextView(this@MainActivity).apply {
-                text = (if (i < stage) "✓  " else "${i + 1}.  ") + getString(res) +
-                    (if (i == stage && i != 1) samsungHint() else "")
-                textSize = 13.5f
-                setLineSpacing(dp(2f).toFloat(), 1f)
-                setTextColor(when { i < stage -> accentGreen; i == stage -> textPrimary; else -> textMuted })
-                if (i == stage) setTypeface(typeface, Typeface.BOLD)
-            }, lp(bottom = 8))
-        }
-        // The stage goes up when the user leaves for Settings. The new step shows when PhoneDive is open again.
-        when (stage) {
-            0 -> addView(pillButton(getString(R.string.btn_open_accessibility), accentBlue) {
-                prefs.restrictedStage = 1
-                Toast.makeText(this@MainActivity, R.string.setup_restricted_1, Toast.LENGTH_LONG).show()
-                openAccessibilitySettings()
+                text = getString(R.string.update_title, latest); textSize = 16f
+                setTextColor(textPrimary); setTypeface(typeface, Typeface.BOLD)
+            }, lp(bottom = 4))
+            addView(setupDetail(getString(R.string.update_desc)), lp(bottom = 10))
+            addView(pillButton(getString(R.string.update_button), accentBlue) {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(Updates.APK_URL)))
             })
-            1 -> addView(pillButton(getString(R.string.link_open_app_info), accentBlue) {
-                prefs.restrictedStage = 2
-                Toast.makeText(this@MainActivity, R.string.setup_restricted_2, Toast.LENGTH_LONG).show()
-                openAppInfo()
-            })
-            else -> addView(pillButton(getString(R.string.btn_open_accessibility), accentBlue) { openAccessibilitySettings() })
-        }
-        if (stage > 0) addView(setupLink(getString(
-            if (stage == 1) R.string.setup_restricted_no_menu else R.string.setup_restricted_still_grey
-        )) { prefs.restrictedStage = 0; refresh() }, lp(top = 6))
+            addView(setupLink(getString(R.string.btn_not_now)) { prefs.laterVersion = latest; renderUpdateCard() }, lp(top = 6))
+        }, lp(bottom = 14))
     }
 
     private fun batteryTipCard() = card().apply {
