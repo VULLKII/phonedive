@@ -27,7 +27,10 @@ final class PairingBackgroundTask {
     private var task: BGContinuedProcessingTask?
     private var fallbackID: UIBackgroundTaskIdentifier = .invalid
     private var phase: Phase = .starting
-    private var pendingSubmit: (() -> Void)?
+    private var onExpired: (@MainActor () -> Void)?
+    private var ticker: Task<Void, Never>?
+    /// iOS ends a task that reports no progress, and the owner can need minutes in Settings.
+    private static let waitSeconds: Int64 = 600
 
     var isRunning: Bool { task != nil || fallbackID != .invalid }
 
@@ -49,29 +52,43 @@ final class PairingBackgroundTask {
         }
 
         // Submit the continued processing task immediately while foregrounded (or when leaving for Settings).
-        let submitNow: () -> Void = { [weak self] in
-            self?.submitContinuedTask(onExpired: onExpired)
-        }
-        pendingSubmit = submitNow
-        submitNow()
+        self.onExpired = onExpired
+        submitContinuedTask()
     }
 
-    /// Re-triggers handoff when transitioning to Settings if the earlier submit hadn't launched yet.
+    /// Asks for background time again when an attempt is running without it.
     func prepareForSettings() {
-        let work = pendingSubmit
-        pendingSubmit = nil
-        work?()
+        submitContinuedTask()
     }
 
     func update(_ next: Phase) {
         phase = next
         guard let task else { return }
         task.updateTitle(L10n.t("pair.bg.title"), subtitle: L10n.t(next.subtitleKey))
-        task.progress.completedUnitCount = next.rawValue
+        if next == .done { task.progress.completedUnitCount = task.progress.totalUnitCount }
+    }
+
+    private func reportProgress(of work: BGContinuedProcessingTask) {
+        work.progress.totalUnitCount = Self.waitSeconds
+        ticker?.cancel()
+        ticker = Task { [weak self] in
+            while !Task.isCancelled, let self, self.task === work,
+                  work.progress.completedUnitCount < Self.waitSeconds - 1 {
+                work.progress.completedUnitCount += 1
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
     }
 
     func finish(success: Bool) {
-        pendingSubmit = nil
+        onExpired = nil
+        endTask(success: success)
+        releaseFallback()
+    }
+
+    private func endTask(success: Bool) {
+        ticker?.cancel()
+        ticker = nil
         if let id = identifier {
             identifier = nil
             if let work = task {
@@ -82,7 +99,6 @@ final class PairingBackgroundTask {
                 BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: id)
             }
         }
-        releaseFallback()
     }
 
     private func releaseFallback() {
@@ -91,8 +107,8 @@ final class PairingBackgroundTask {
         fallbackID = .invalid
     }
 
-    private func submitContinuedTask(onExpired: @escaping @MainActor () -> Void) {
-        guard identifier == nil,
+    private func submitContinuedTask() {
+        guard identifier == nil, onExpired != nil,
               UIApplication.shared.applicationState != .background,
               let bundle = Bundle.main.bundleIdentifier else { return }
 
@@ -111,13 +127,22 @@ final class PairingBackgroundTask {
                     return
                 }
                 self.task = work
-                work.progress.totalUnitCount = 4
+                DiagnosticsLog.shared.write("pair-background: running")
+                self.reportProgress(of: work)
                 self.update(self.phase)
                 work.expirationHandler = { [weak self] in
                     Task { @MainActor in
                         guard let self, self.identifier == id else { return }
+                        DiagnosticsLog.shared.write("pair-background: ended by iOS")
+                        // PhoneDive is on screen, so the attempt can go on. Ask again for the next trip to Settings.
+                        if UIApplication.shared.applicationState != .background {
+                            self.endTask(success: false)
+                            self.submitContinuedTask()
+                            return
+                        }
+                        let expired = self.onExpired
                         self.finish(success: false)
-                        onExpired()
+                        expired?()
                     }
                 }
                 self.releaseFallback()
@@ -143,6 +168,7 @@ final class PairingBackgroundTask {
                 }
             } catch {
                 guard let self, self.identifier == id, self.task == nil else { return }
+                DiagnosticsLog.shared.write("pair-background: declined by iOS (\((error as NSError).code))")
                 self.identifier = nil
             }
         }

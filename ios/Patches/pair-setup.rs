@@ -1,5 +1,38 @@
 // Keep untrusted errors and peer data inside the native boundary.
 use super::{IdeviceError, PublicFailure, RemotePairingError};
+use std::sync::Mutex;
+
+/// Why the last pairing attempt failed, as `<cause>.<stage>` from our own fixed words. Empty when none failed.
+static REASON: Mutex<String> = Mutex::new(String::new());
+
+pub(super) async fn recorded(
+    attempt: impl std::future::Future<Output = Result<(), PublicFailure>>,
+) -> Result<(), PublicFailure> {
+    explain(None);
+    let result = attempt.await;
+    explain(result.as_ref().err());
+    result
+}
+
+fn explain(failure: Option<&PublicFailure>) {
+    let short = |word: &'static str| word.strip_prefix("pair_setup_").unwrap_or(word);
+    if let Ok(mut reason) = REASON.lock() {
+        *reason = failure.map_or_else(String::new, |f| format!("{}.{}", short(f.code), short(f.stage)));
+    }
+}
+
+/// # Safety
+/// `out` must be writable for `capacity` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn phonedive_pair_reason(out: *mut u8, capacity: usize) -> usize {
+    let Ok(reason) = REASON.lock() else { return 0 };
+    if out.is_null() || reason.len() > capacity {
+        return 0;
+    }
+    // SAFETY: the caller supplies a writable buffer of `capacity` bytes for this call.
+    unsafe { std::ptr::copy_nonoverlapping(reason.as_ptr(), out, reason.len()) };
+    reason.len()
+}
 
 pub(super) fn failure(error: Option<IdeviceError>, stage: &'static str) -> PublicFailure {
     use IdeviceError as E;
@@ -34,6 +67,26 @@ pub(super) fn failure(error: Option<IdeviceError>, stage: &'static str) -> Publi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_attempt_is_explained_without_payloads() {
+        let read = |capacity| {
+            let mut buf = [0; 64];
+            let len = unsafe { phonedive_pair_reason(buf.as_mut_ptr(), capacity) };
+            String::from_utf8(buf[..len].to_vec()).unwrap()
+        };
+        let run = |result| {
+            tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(recorded(async { result }))
+        };
+        let refused = failure(Some(IdeviceError::UnexpectedResponse("private".into())), "pair_setup_known");
+        assert!(run(Err(refused)).is_err());
+        assert_eq!((read(64).as_str(), read(3).as_str()), ("response.known", ""));
+        assert!(run(Err(failure(None, "pair_setup"))).is_err());
+        assert_eq!(read(64), "timeout.pair_setup");
+        assert!(run(Ok(())).is_ok());
+        assert_eq!(read(64), "");
+    }
+
     #[test]
     fn setup_categories_do_not_forward_payloads() {
         use std::io::{Error, ErrorKind};

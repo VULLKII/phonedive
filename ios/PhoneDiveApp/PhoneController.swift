@@ -183,11 +183,15 @@ final class PhoneController {
     @ObservationIgnored private var client: DeviceHubClient?
     @ObservationIgnored private var nativeSessions: NativeSessionClient?
     @ObservationIgnored private var pairingPersistence: PairingPersistenceClient?
+    @ObservationIgnored private var pairingVaults: PairingVaults?
     @ObservationIgnored private var activeRoute: ConnectionRoute?
     @ObservationIgnored private var session: DeviceSession?
     @ObservationIgnored private let availability = AvailabilityObserver<[DeviceSummary]>()
     @ObservationIgnored private let pairingBackground = PairingBackgroundTask()
     @ObservationIgnored private var pairingTask: Task<Void, Never>?
+    /// The attempt that may still be closing after a cancel. A new one waits for it.
+    @ObservationIgnored private var lastPairingTask: Task<Void, Never>?
+    @ObservationIgnored private var pairingRun = UUID()
     @ObservationIgnored private var ddiTask: Task<Void, Never>?
     @ObservationIgnored private var cellularTask: Task<Bool, Never>?
     @ObservationIgnored private var eventsTask: Task<Void, Never>?
@@ -394,9 +398,17 @@ final class PhoneController {
                 controllerModel: "Mac17,7",
                 remoteTargetPolicy: .authenticatedDevices
             )
-            let persistence = PairingPersistenceClient.live(
-                descriptor: .pairingVault(service: "\(Bundle.main.bundleIdentifier ?? "app.phonedive").pairing")
+            let vaults = PairingVaults(
+                service: "\(Bundle.main.bundleIdentifier ?? "app.phonedive").pairing",
+                storage: .init(
+                    open: { .live(descriptor: .pairingVault(service: $0)) },
+                    erase: { SecItemDelete([kSecClass: kSecClassGenericPassword, kSecAttrService: $0] as CFDictionary) },
+                    loadActive: { UserDefaults.standard.string(forKey: "phonedive.pairingVault") },
+                    saveActive: { UserDefaults.standard.set($0, forKey: "phonedive.pairingVault") }
+                )
             )
+            let persistence = vaults.client
+            pairingVaults = vaults
             self.nativeSessions = native
             self.pairingPersistence = persistence
             self.activeRoute = route
@@ -529,67 +541,90 @@ final class PhoneController {
             self.cancelPairing()
         }
 
+        let run = UUID()
+        pairingRun = run
+        let previous = lastPairingTask
+        previous?.cancel()
         pairingTask = Task { [weak self] in
+            await previous?.value
             guard let self else { return }
             var pairedOK = false
-            defer {
-                self.pairing = false
-                self.advertising = false
-                self.pairingBackground.finish(success: pairedOK)
-            }
+            var phase = "starting"
             await self.prepare()
-            self.startDiscovery()
-            guard self.initialized, let client = self.client, !Task.isCancelled else {
-                self.pairingError = L10n.t("pair.start_failed")
+            await self.pairingVaults?.beginAttempt()
+            await self.runPairing(phase: &phase, pairedOK: &pairedOK)
+            if await self.pairingVaults?.endAttempt() == true,
+               let saved = try? await self.client?.pairedDevices(), !saved.isEmpty {
+                // Discovery looked for the new pairing. Look for the earlier one again.
+                self.devices = saved
+                await self.availability.stop()
+                self.startDiscovery()
+            }
+            // A cancel already reset the state, and a newer attempt may own it now.
+            guard self.pairingRun == run else { return }
+            self.pairing = false
+            self.advertising = false
+            self.pairingBackground.finish(success: pairedOK)
+        }
+        lastPairingTask = pairingTask
+    }
+
+    private func runPairing(phase: inout String, pairedOK: inout Bool) async {
+        guard !Task.isCancelled else { return }
+        self.startDiscovery()
+        guard self.initialized, let client = self.client else {
+            self.pairingError = L10n.t("pair.start_failed")
+            return
+        }
+        do {
+            let network = await NetworkKind.current()
+            if network == .cellular || network == .offline {
+                lastFault = .pairWiFi
+                pairingError = L10n.t("fault.pd11.msg")
                 return
             }
-            do {
-                let network = await NetworkKind.current()
-                if network == .cellular || network == .offline {
-                    lastFault = .pairWiFi
-                    pairingError = L10n.t("fault.pd11.msg")
-                    return
+            for try await event in client.pair(PairingRequest()) {
+                guard !Task.isCancelled else { return }
+                switch event {
+                case .advertising:
+                    self.advertising = true
+                    phase = "listed"
+                    self.recordTimeline("pair-listed")
+                    self.pairingBackground.update(.listed)
+                    self.statusMessage = L10n.t("pair.advertising")
+                case .waitingForCodeEntry:
+                    // The native host uses a fixed code that Settings knows. The user approves, and types nothing.
+                    break
+                case .saving:
+                    self.advertising = false
+                    phase = "saving"
+                    self.pairingBackground.update(.saving)
+                    self.statusMessage = L10n.t("pair.saving")
+                case .paired(let device):
+                    pairedOK = true
+                    self.pairingBackground.update(.done)
+                    // The new pairing replaced any older one.
+                    self.devices = [device]
+                    UserDefaults.standard.set(device.id.rawValue, forKey: self.lastDeviceIDKey)
+                    self.justPaired = device
+                    self.recordTimeline("pair-saved")
+                    self.statusMessage = L10n.t("pair.paired_connecting")
                 }
-                for try await event in client.pair(PairingRequest()) {
-                    guard !Task.isCancelled else { return }
-                    switch event {
-                    case .advertising:
-                        self.advertising = true
-                        self.pairingBackground.update(.listed)
-                        self.statusMessage = L10n.t("pair.advertising")
-                    case .waitingForCodeEntry:
-                        // The native host uses a fixed code that Settings knows. The user approves, and types nothing.
-                        break
-                    case .saving:
-                        self.advertising = false
-                        self.pairingBackground.update(.saving)
-                        self.statusMessage = L10n.t("pair.saving")
-                    case .paired(let device):
-                        pairedOK = true
-                        self.pairingBackground.update(.done)
-                        if !self.devices.contains(where: { $0.id == device.id }) {
-                            self.devices.append(device)
-                        }
-                        UserDefaults.standard.set(device.id.rawValue, forKey: self.lastDeviceIDKey)
-                        self.justPaired = device
-                        self.recordTimeline("pair-saved")
-                        self.statusMessage = L10n.t("pair.paired_connecting")
-                    }
-                }
-                // Connect at once, so the user does not need another tap. The first time, iOS asks about the VPN.
-                // The setup explains that question first.
-                if let device = self.justPaired, !self.tunnelProfileMissing, !Task.isCancelled {
-                    self.pairing = false
-                    _ = await self.connect(to: device)
-                }
-            } catch {
-                if !Task.isCancelled {
-                    self.lastError = error.localizedDescription
-                    self.pairingError = Self.friendlyPairingError(error)
-                    self.lastFault = Self.mapPairingFault(error)
-                    self.statusMessage = self.pairingError ?? L10n.t("pair.failed")
-                    self.recordTimeline("pair-err")
-                }
+            }
+            // Connect at once, so the user does not need another tap. The first time, iOS asks about the VPN.
+            // The setup explains that question first.
+            if let device = self.justPaired, !self.tunnelProfileMissing, !Task.isCancelled {
+                self.pairing = false
+                _ = await self.connect(to: device)
+            }
+        } catch {
+            if !Task.isCancelled {
+                let fault = Self.mapPairingFault(error, reason: Self.pairingReason(), phase: phase)
+                self.pairingError = L10n.t(fault.code == DiagnosticFault.pairTimeout.code ? "pair.err_timeout" : "pair.failed")
+                self.lastError = self.pairingError
+                self.lastFault = fault
+                self.statusMessage = self.pairingError!
+                self.recordTimeline("pair-err")
             }
         }
     }
@@ -639,23 +674,23 @@ final class PhoneController {
         return DiagnosticFault.controlsNotRunning.traced(error.localizedDescription)
     }
 
-    private static func mapPairingFault(_ error: Error) -> DiagnosticFault {
-        let text = "\(error) \(error.localizedDescription)".lowercased()
-        if text.contains("timedout") || text.contains("timed out") { return .pairTimeout }
-        if text.contains("local") && text.contains("network") { return .localNetwork }
-        return DiagnosticFault.pairRejected.traced(error.localizedDescription)
+    /// The words that pair-setup.rs saved for the last attempt.
+    private static func pairingReason() -> String {
+        var buffer = [UInt8](repeating: 0, count: 128)
+        let count = phonedive_pair_reason(&buffer, buffer.count)
+        return String(decoding: buffer.prefix(count), as: UTF8.self)
     }
 
-    private static func friendlyPairingError(_ error: Error) -> String {
-        let text = "\(error) \(error.localizedDescription)".lowercased()
-        if text.contains("timedout") || text.contains("timed out") { return L10n.t("pair.err_timeout") }
-        if text.contains("rejected") || text.contains("cancel") { return L10n.t("pair.err_cancelled") }
-        return L10n.f("pair.err_generic", error.localizedDescription)
+    private static func mapPairingFault(_ error: Error, reason: String, phase: String) -> DiagnosticFault {
+        if case DeviceHubError.localNetworkDenied = error { return .localNetwork }
+        let known = reason.isEmpty ? "stopped.\((error as? DeviceHubError).map { "\($0)" } ?? "other").\(phase)" : reason
+        return .pairFailed(reason: known)
     }
 
     func cancelPairing() {
         pairingTask?.cancel()
         pairingTask = nil
+        pairingRun = UUID()
         pairing = false
         advertising = false
         pairingBackground.finish(success: false)
@@ -710,22 +745,49 @@ final class PhoneController {
             recordTimeline("ddi-pre-vpn-fallback")
         }
 
+        var result = await installDeveloperImage(on: target)
+        if !result.ready, !Task.isCancelled,
+           DiagnosticFault.ddiRetryHelps(reason: result.reason, stage: "\(result.stage)") {
+            recordTimeline("ddi-retry")
+            await resetRoute()
+            result = await installDeveloperImage(on: target)
+        }
+        if result.ready {
+            DDIStaging.discard()
+            needsDDIPreparation = false
+            lastFault = nil
+            recordTimeline("ddi-ready")
+        } else {
+            // The preparation never started: the connection failed first. Keep the fault that names why.
+            if result.stage == .connecting, let fault = lastFault, fault != .ddiMissing {
+                recordTimeline("ddi-failed")
+                return false
+            }
+            let fault = DiagnosticFault.ddiFailed(reason: result.reason, stage: "\(result.stage)")
+            lastFault = fault
+            lastError = L10n.t(fault.messageKey)
+            needsDDIPreparation = true
+            recordTimeline("ddi-failed")
+        }
+        return result.ready
+    }
+
+    private func resetRoute() async {
+        await disconnect()
+        if !usingSharedVPN { await stopTunnel() }
+        try? await Task.sleep(for: .milliseconds(3500))
+    }
+
+    /// One signed installation over the paired connection. `reason` is empty when phone-ddi.rs gave none.
+    private func installDeveloperImage(
+        on target: DeviceSummary
+    ) async -> (ready: Bool, reason: String, stage: DDIPreparationStage) {
         ddiStage = .connecting
         statusMessage = L10n.t(DDIPreparationStage.connecting.localizationKey)
         let token = target.id.rawValue.withCString { skyphone_prepare_ddi($0) }
-        guard token != 0 else {
-            lastFault = .ddiFailed
-            lastError = L10n.t("fault.pd42.msg")
-            return false
-        }
+        guard token != 0 else { return (false, "not-started", .connecting) }
         defer { skyphone_finish_ddi(token) }
-
-        let armed = skyphone_arm_ddi(token)
-        guard armed else {
-            lastFault = .ddiFailed
-            lastError = L10n.t("fault.pd42.msg")
-            return false
-        }
+        guard skyphone_arm_ddi(token) else { return (false, "not-started", .connecting) }
 
         let pollTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
@@ -740,29 +802,18 @@ final class PhoneController {
         }
         defer { pollTask.cancel() }
 
-        var ok = await connect(to: target)
-        if !ok, !Task.isCancelled, skyphone_ddi_stage(token) >= DDIPreparationStage.confirm.rawValue {
+        var ready = await connect(to: target)
+        if !ready, !Task.isCancelled, skyphone_ddi_stage(token) >= DDIPreparationStage.confirm.rawValue {
             // Some control services register later than the image. Start again from a clean route one time.
             // This only checks the connection: the token is used, so nothing is installed again.
             recordTimeline("ddi-recheck")
-            await disconnect()
-            if !usingSharedVPN { await stopTunnel() }
-            try? await Task.sleep(for: .milliseconds(3500))
-            ok = await connect(to: target)
+            await resetRoute()
+            ready = await connect(to: target)
         }
-        if ok {
-            DDIStaging.discard()
-            needsDDIPreparation = false
-            lastFault = nil
-            recordTimeline("ddi-ready")
-        } else {
-            var buf = [UInt8](repeating: 0, count: 512)
-            let n = skyphone_ddi_failure(token, &buf, buf.count)
-            let detail = n > 0 ? (String(bytes: buf.prefix(n), encoding: .utf8) ?? "") : ""
-            lastFault = DiagnosticFault.ddiFailed.traced(detail)
-            recordTimeline("ddi-failed")
-        }
-        return ok
+        var buffer = [UInt8](repeating: 0, count: 128)
+        let count = skyphone_ddi_reason(token, &buffer, buffer.count)
+        let reason = String(decoding: buffer.prefix(count), as: UTF8.self)
+        return (ready, reason, DDIPreparationStage(rawValue: skyphone_ddi_stage(token)) ?? .connecting)
     }
 
     /// Starts the guided cellular startup flow inside a tracked task so `cancelGuidedCellular()`

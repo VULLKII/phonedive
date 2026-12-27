@@ -54,6 +54,28 @@ struct DiagnosticFault: Equatable, Sendable {
         fix: .pair
     )
 
+    /// PD-12 or PD-13 with the text for one cause. `reason` is `<cause>.<stage>` from pair-setup.rs, or
+    /// `stopped.<error>.<phase>` when the attempt ended outside it.
+    static func pairFailed(reason: String) -> DiagnosticFault {
+        let parts = reason.split(separator: ".")
+        if parts.first == "timeout" || reason.hasPrefix("stopped.pairingTimedOut") || reason.hasPrefix("pairing_listener_accept") {
+            return pairTimeout.traced(reason)
+        }
+        let key: String
+        if parts.last == "known" { key = "known" }
+        else if parts.first == "auth" { key = "code" }
+        else if parts.first == "closed" || parts.first == "peer" { return pairRejected.traced(reason) }
+        else { key = "other" }
+        return DiagnosticFault(
+            code: pairRejected.code,
+            titleKey: pairRejected.titleKey,
+            messageKey: "fault.pd13.\(key).msg",
+            stepsKey: "fault.pd13.\(key).steps",
+            fix: pairRejected.fix,
+            trace: reason
+        )
+    }
+
     // MARK: 20–29 Local Tunnel / VPN
     static let vpnStart = DiagnosticFault(
         code: 21,
@@ -122,6 +144,44 @@ struct DiagnosticFault: Equatable, Sendable {
         stepsKey: "fault.pd42.steps",
         fix: .prepareDDI
     )
+
+    /// PD-42 with the text for one cause. `reason` is `<cause>.<detail>` from phone-ddi.rs, or empty when the
+    /// preparation stopped without one. Then the last stage decides.
+    static func ddiFailed(reason: String, stage: String) -> DiagnosticFault {
+        let cause = reason.prefix { $0 != "." }
+        let key: String? = switch cause {
+        case "download": "download"
+        case "apple-offline": "apple"
+        case "apple-refused": "refused"
+        case "unsupported": "unsupported"
+        case "restart": "restart"
+        case "no-identifiers", "install-refused", "not-installed": "install"
+        case "no-space": "space"
+        case "link-lost": "retry"
+        default:
+            switch stage {
+            case "download", "verify": "download"
+            case "signing": "apple"
+            case "controls": "restart"
+            default: nil
+            }
+        }
+        let detail = reason.isEmpty ? "stopped.\(stage)" : reason
+        guard let key else { return ddiFailed.traced(detail) }
+        return DiagnosticFault(
+            code: ddiFailed.code,
+            titleKey: ddiFailed.titleKey,
+            messageKey: "fault.pd42.\(key).msg",
+            stepsKey: "fault.pd42.\(key).steps",
+            fix: ddiFailed.fix,
+            trace: detail
+        )
+    }
+
+    /// A new full try can help only when the connection to this iPhone dropped.
+    static func ddiRetryHelps(reason: String, stage: String) -> Bool {
+        reason.hasPrefix("link-lost") || (reason.isEmpty && ["checking", "identifiers", "transfer"].contains(stage))
+    }
 
     // MARK: 50–59 Session setup
     static let busyController = DiagnosticFault(
@@ -208,6 +268,24 @@ struct DiagnosticFault: Equatable, Sendable {
 }
 
 enum DiagnosticsReport {
+    private static let ddiCauses: Set<String> = [
+        "download", "apple-offline", "apple-refused", "no-identifiers", "unsupported", "restart",
+        "install-refused", "not-installed", "no-space", "link-lost", "not-started", "stopped"
+    ]
+    private static let pairCauses: Set<String> = [
+        "timeout", "closed", "socket", "auth", "peer", "storage", "response", "record", "saveDeadline",
+        "provisionalBridge", "commitBridge", "failed", "stopped"
+    ]
+
+    /// The trace of `fault` when it has only our own fixed words. Any other trace stays out of the report.
+    private static func safeTrace(_ fault: DiagnosticFault?, codes: [Int], isKnown: (String) -> Bool) -> String? {
+        guard let fault, codes.contains(fault.code), let trace = fault.trace, trace.count <= 80,
+              isKnown(String(trace.prefix { $0 != "." })),
+              trace.unicodeScalars.allSatisfy({ $0.isASCII && (CharacterSet.alphanumerics.contains($0) || "._-".unicodeScalars.contains($0)) })
+        else { return nil }
+        return trace
+    }
+
     static func sysctlString(_ name: String) -> String {
         var size = 0
         guard sysctlbyname(name, nil, &size, nil, 0) == 0, (1..<256).contains(size) else {
@@ -250,9 +328,19 @@ enum DiagnosticsReport {
         if let port {
             lines.append("Port: \(port == LoopbackPortFinder.usual ? "49152 (default)" : "\(port) (moved)")")
         }
-        let known = Set(["pair-start", "pair-complete", "pair-err", "connect-start", "tunnel-start",
+        if let trace = safeTrace(fault, codes: [DiagnosticFault.ddiFailed.code], isKnown: ddiCauses.contains) {
+            lines.append("Preparation: \(trace)")
+        }
+        let pairCodes = [DiagnosticFault.pairTimeout.code, DiagnosticFault.pairRejected.code]
+        if let trace = safeTrace(fault, codes: pairCodes, isKnown: { pairCauses.contains($0) || $0.hasPrefix("pairing_listener_") }) {
+            lines.append("Pairing: \(trace)")
+        }
+        let known = Set(["pair-start", "pair-listed", "pair-saved", "pair-err", "connect-start", "tunnel-start",
                          "tunnel-up", "tunnel-err", "devmode-off", "ddi-missing", "proxy-intercept",
-                         "loopback-fallback", "connected-bonjour", "bonjour-err", "retry-err", "session-start-err"])
+                         "loopback-fallback", "connected-bonjour", "bonjour-err", "retry-err", "session-start-err",
+                         "ddi-prepare-start", "ddi-staged-pre-vpn", "ddi-pre-vpn-fallback", "ddi-checking",
+                         "ddi-download", "ddi-verify", "ddi-identifiers", "ddi-signing", "ddi-transfer",
+                         "ddi-confirm", "ddi-controls", "ddi-recheck", "ddi-retry", "ddi-ready", "ddi-failed"])
         let events = steps.suffix(24).filter { line in
             let fields = line.split(separator: " ", omittingEmptySubsequences: false)
             guard fields.count == 2, known.contains(String(fields[1])), fields[0].last == "s",

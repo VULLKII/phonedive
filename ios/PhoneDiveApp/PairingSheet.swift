@@ -117,6 +117,8 @@ struct PairingSheet: View {
             retryTask?.cancel(); retryTask = nil
         }
         .onChange(of: scenePhase) { _, phase in
+            // The owner can go to Settings without our button.
+            if phase == .inactive, c.pairing { c.preparePairingForSettings() }
             if phase == .active { Task { await autoAdvance() } }
             else {
                 tapAttempt = UUID(); tapTestRunning = false

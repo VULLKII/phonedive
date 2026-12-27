@@ -75,6 +75,13 @@ final class DebugBridge {
             case "disconnect":
                 await agent.controller.disconnect()
                 agent.appendLog("debug: disconnected tunnel=\(agent.controller.tunnelText)")
+            case "prepare-ddi":
+                // The delay leaves time to unmount the image from the Mac.
+                try? await Task.sleep(for: .seconds(Double(rest) ?? 0))
+                await agent.controller.disconnect()
+                let c = agent.controller
+                let ok = await c.prepareDeveloperImage()
+                agent.appendLog("debug: prepare-ddi ok=\(ok) fault=\(c.lastFault.map { "\($0.label) \($0.trace ?? "")" } ?? "-")")
             case "stop-tunnel":
                 await agent.controller.stopTunnel()
                 agent.appendLog("debug: stopped-tunnel tunnel=\(agent.controller.tunnelText)")

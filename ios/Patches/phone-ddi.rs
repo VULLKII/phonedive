@@ -14,6 +14,7 @@ mod phone_ddi {
         consent: Consent,
         stage: Stage,
         failures: std::collections::VecDeque<DownloadFailure>,
+        reason: Option<String>,
     }
 
     static REQUEST: Mutex<Option<Request>> = Mutex::new(None);
@@ -63,7 +64,7 @@ mod phone_ddi {
         if id.is_empty() || slot.is_some() { return 0; }
         let token = NEXT.fetch_add(1, Ordering::Relaxed);
         if token == 0 { return 0; }
-        *slot = Some(Request { token, device: id.to_owned(), consent: Consent::Reserved, stage: Stage::Connecting, failures: Default::default() });
+        *slot = Some(Request { token, device: id.to_owned(), consent: Consent::Reserved, stage: Stage::Connecting, failures: Default::default(), reason: None });
         token
     }
 
@@ -98,7 +99,7 @@ mod phone_ddi {
     }
 
     // Stable ABI shared with PreparationStep in GlideReconnect.swift.
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, PartialEq, Debug)]
     #[repr(u8)]
     pub(super) enum Stage {
         Connecting = 0, Checking, Download, Verify, Identifiers, Signing, Transfer, Confirm, Controls,
@@ -202,11 +203,68 @@ mod phone_ddi {
         bytes.len()
     }
 
+    /// Keeps why the preparation stopped, or clears it. `ddiReason` in PhoneController.swift reads it.
+    /// Fixed words and numbers only: `<cause>` or `<cause>.<detail>`.
+    fn explain(token: Option<u64>, reason: Option<String>) {
+        if let (Some(token), Ok(mut slot)) = (token, REQUEST.lock()) {
+            if let Some(request) = slot.as_mut().filter(|r| r.token == token) {
+                request.reason = reason;
+            }
+        }
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn skyphone_ddi_reason(token: u64, out: *mut u8, capacity: usize) -> usize {
+        if out.is_null() { return 0; }
+        let Ok(slot) = REQUEST.lock() else { return 0 };
+        let Some(reason) = slot.as_ref().filter(|r| r.token == token).and_then(|r| r.reason.as_ref()) else { return 0 };
+        if reason.len() > capacity { return 0; }
+        // SAFETY: caller supplies a writable buffer of capacity bytes for this call.
+        unsafe { std::ptr::copy_nonoverlapping(reason.as_ptr(), out, reason.len()); }
+        reason.len()
+    }
+
+    fn stage_of(token: u64) -> Stage {
+        REQUEST.lock().ok().and_then(|slot| slot.as_ref()
+            .filter(|r| r.token == token).map(|r| r.stage)).unwrap_or(Stage::Connecting)
+    }
+
+    /// The number that ends an iOS or Apple error text. The text itself is never kept.
+    fn error_number(text: &str) -> Option<u32> {
+        let text = text.trim_end_matches(')');
+        let digits = text.len() - text.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+        text[text.len() - digits..].parse().ok()
+    }
+
+    /// Why one signing or installation try failed, and if a new try can help.
+    fn install_failure(stage: Stage, error: IdeviceError) -> (String, bool) {
+        let numbered = |cause: &str, text: &str| match error_number(text) {
+            Some(number) => format!("{cause}.{number}"),
+            None => cause.to_owned(),
+        };
+        match (stage, error) {
+            (Stage::Signing, IdeviceError::UnexpectedResponse(text)) => (numbered("apple-refused", &text), false),
+            (Stage::Signing, error) => (format!("apple-offline.{}", transport_error(error)), true),
+            (Stage::Identifiers, IdeviceError::UnexpectedResponse(text)) => (numbered("no-identifiers", &text), false),
+            (_, IdeviceError::UnexpectedResponse(text)) => match text.as_str() {
+                "Mount inventory occupied" => ("restart.mounted".into(), false),
+                "DDI registration changed" | "DDI registration remains" | "Ambiguous DDI inventory" =>
+                    ("restart.registration".into(), false),
+                // ENOSPC
+                _ if error_number(&text) == Some(28) => ("no-space".into(), false),
+                _ => (numbered("install-refused", &text), false),
+            },
+            (_, IdeviceError::ImageNotMounted) => ("not-installed".into(), true),
+            (_, error) => (format!("link-lost.{}", transport_error(error)), true),
+        }
+    }
+
     // Never forward response text, arbitrary headers, URLs or device details.
     fn transport_error(error: idevice::IdeviceError) -> String {
         use idevice::IdeviceError;
         match error {
             IdeviceError::Socket(e) => {
+                if e.kind() == std::io::ErrorKind::TimedOut { return "timeout".into(); }
                 if let Some(code) = e.raw_os_error() { return format!("io_{:?}_os_{code}", e.kind()); }
                 let detail = e.to_string();
                 let reason = if detail.contains("failed to lookup address") { "dns" }
@@ -220,7 +278,9 @@ mod phone_ddi {
                 "unexpected redirect" | "connection closed before HTTP headers were complete"
                 | "connection closed before HTTP body was complete" | "malformed chunked HTTP body"
                 | "invalid or conflicting HTTP Content-Length header" | "empty HTTP response"
-                | "non-UTF-8 HTTP header block" | "HTTP Content-Length exceeds addressable memory" => message,
+                | "non-UTF-8 HTTP header block" | "HTTP Content-Length exceeds addressable memory" => message.replace(' ', "_"),
+                _ if message.starts_with("TSS request failed with HTTP status ") =>
+                    error_number(&message).map_or("http".into(), |status| format!("http_{status}")),
                 _ => "malformed_http_response".into(),
             },
             _ => "transport".into(),
@@ -278,8 +338,9 @@ mod phone_ddi {
                 record_failure(token, DownloadFailure {
                     file: FILES[index].0,
                     mirror: MIRROR_HOSTS[preferred % MIRROR_HOSTS.len()],
-                    attempt, duration_ms: started.elapsed().as_millis() as u64, error, http_status,
+                    attempt, duration_ms: started.elapsed().as_millis() as u64, error: error.clone(), http_status,
                 });
+                explain(Some(token), Some(format!("download.{error}")));
                 preferred = (preferred + 1) % roots.len();
             }
             parts.push(part.ok_or_else(|| {
@@ -288,6 +349,7 @@ mod phone_ddi {
             })?);
         }
         report(token, Stage::Verify);
+        explain(Some(token), None);
         let [manifest, trust, info, hash, image]: [Vec<u8>; 5] = parts.try_into()
             .map_err(|_| developer_image_incompatible())?;
         let manifest: plist::Dictionary =
@@ -325,10 +387,14 @@ mod phone_ddi {
         handshake: &mut RsdHandshake,
         token: Option<u64>,
     ) -> Result<DeveloperReady, PublicFailure> {
+        let unsupported = || {
+            explain(token, Some("unsupported".into()));
+            developer_image_incompatible()
+        };
         let service = handshake
             .services
             .get("com.apple.security.cryptexd.remote")
-            .ok_or_else(developer_image_incompatible)?;
+            .ok_or_else(unsupported)?;
         let supported = service.features.as_ref().is_some_and(|features| {
             [
                 cryptexd::FEATURE_CRYPTEX_INSTALL,
@@ -337,17 +403,27 @@ mod phone_ddi {
             .iter()
             .all(|key| features.iter().any(|v| v == key))
         });
-        let before = inventory(provider, handshake).await?;
+        let inventory_lost = |failure| {
+            explain(token, Some("link-lost.inventory".into()));
+            failure
+        };
+        let before = inventory(provider, handshake).await.map_err(inventory_lost)?;
         if has_registered_controls(before.as_ref(), handshake) {
             return Ok(DeveloperReady);
         }
         // Installed and mounted are independent after a manual unmount.
         // Require a successful, empty mount inventory before offering repair.
-        if cryptexd::require_empty_mounts(provider, handshake).await.is_err() {
+        if let Err(error) = cryptexd::require_empty_mounts(provider, handshake).await {
+            let (reason, _) = install_failure(Stage::Checking, error);
+            let mounted = reason == "restart.mounted";
+            explain(token, Some(reason));
+            // The image is there, but its controls did not start. In a preparation, the caller now waits
+            // for them. If they do not start, only a restart of the iPhone clears the mounted image.
+            if mounted && before.is_some() && token.is_some() { return Ok(DeveloperReady); }
             return Err(developer_image_incompatible());
         }
         if !supported {
-            return Err(developer_image_incompatible());
+            return Err(unsupported());
         }
         let token = token.ok_or_else(developer_image_unavailable)?;
         let bundle = assets(token, ROOTS).await?;
@@ -361,33 +437,31 @@ mod phone_ddi {
                 InstallStage::Confirm => Stage::Confirm,
             });
         };
-        let after = inventory(provider, handshake).await?;
-        if before != after {
+        let mut current = inventory(provider, handshake).await.map_err(inventory_lost)?;
+        if before != current {
+            explain(Some(token), Some("link-lost.changed".into()));
             return Err(developer_image_incompatible());
         }
-        if let Err(error) = cryptexd::install_ddi(provider, handshake, &bundle, before.as_ref(), progress).await {
-            // A failed repair may already have removed the stale registration.
-            // Always start with fresh inventories on the next explicit attempt.
-            if before.is_some() { return Err(developer_image_incompatible()); }
-            if !matches!(error, IdeviceError::Socket(_) | IdeviceError::ImageNotMounted) {
-                return Err(developer_image_incompatible());
-            }
-            // A dropped transfer may have committed. Only retry once, in this
-            // foreground request, after a separate successful absence check.
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            let installed = tokio::time::timeout(
-                Duration::from_secs(5),
-                cryptexd::installed_ddi(provider, handshake),
-            ).await.map_err(|_| developer_image_unavailable())?
-                .map_err(|_| developer_image_unavailable())?;
-            if installed.is_none() {
-                cryptexd::install_ddi(provider, handshake, &bundle, None, progress)
-                    .await
-                    .map_err(|_| developer_image_unavailable())?;
-            }
+        for attempt in 1..=INSTALL_ATTEMPTS {
+            let error = match cryptexd::install_ddi(provider, handshake, &bundle, current.as_ref(), progress).await {
+                Ok(_) => break,
+                Err(error) => error,
+            };
+            let (reason, retry) = install_failure(stage_of(token), error);
+            explain(Some(token), Some(reason));
+            if !retry || attempt == INSTALL_ATTEMPTS { return Err(developer_image_unavailable()); }
+            tokio::time::sleep(Duration::from_millis(1500 * attempt)).await;
+            // A dropped transfer may have committed, and a failed repair may have removed the old
+            // registration. Only a new, successful inventory decides what the next try does.
+            current = inventory(provider, handshake).await.map_err(inventory_lost)?;
+            if current.is_some() && (before.is_none()
+                || cryptexd::require_empty_mounts(provider, handshake).await.is_err()) { break; }
         }
+        explain(Some(token), None);
         Ok(DeveloperReady)
     }
+
+    const INSTALL_ATTEMPTS: u64 = 3;
 
     #[cfg(test)]
     mod tests {
@@ -517,6 +591,18 @@ mod phone_ddi {
             }));
             assert_eq!(read(next, 512).unwrap()["attempt"], 2);
             assert!(read(next, 512).is_none());
+            let reason = |token, capacity| {
+                let mut buf = [0; 64];
+                let len = unsafe { skyphone_ddi_reason(token, buf.as_mut_ptr(), capacity) };
+                String::from_utf8(buf[..len].to_vec()).unwrap()
+            };
+            assert_eq!(reason(next, 64), "");
+            explain(Some(next), Some("no-space".into()));
+            explain(Some(first), Some("restart".into()));
+            explain(None, None);
+            assert_eq!((reason(next, 64).as_str(), reason(first, 64).as_str(), reason(next, 3).as_str()), ("no-space", "", ""));
+            explain(Some(next), None);
+            assert_eq!(reason(next, 64), "");
             report(next, Stage::Signing);
             report(first, Stage::Transfer);
             assert_eq!(skyphone_ddi_stage(next), 5);
@@ -535,6 +621,25 @@ mod phone_ddi {
             assert_eq!(transport_error(failure), "malformed_http_response");
             let socket = std::io::Error::from_raw_os_error(61);
             assert!(transport_error(socket.into()).ends_with("_os_61"));
+        }
+        #[test]
+        fn each_failure_has_a_fixed_reason_without_the_error_text() {
+            let text = |t: &str| IdeviceError::UnexpectedResponse(t.into());
+            let refused = "it's a phone (name: 37)";
+            for (stage, error, reason, retry) in [
+                (Stage::Signing, text("TSS declined the request with status 94"), "apple-refused.94", false),
+                (Stage::Signing, text("TSS response contains a malformed plist"), "apple-refused", false),
+                (Stage::Signing, IdeviceError::Http("TSS request failed with HTTP status 503".into()), "apple-offline.http_503", true),
+                (Stage::Signing, std::io::Error::from(std::io::ErrorKind::TimedOut).into(), "apple-offline.timeout", true),
+                (Stage::Identifiers, text("cryptexd routine `get-nonce` failed: EPERM (1)"), "no-identifiers.1", false),
+                (Stage::Transfer, text("cryptexd routine `install` failed: ENOSPC (28)"), "no-space", false),
+                (Stage::Transfer, text(refused), "install-refused.37", false),
+                (Stage::Transfer, text("Mount inventory occupied"), "restart.mounted", false),
+                (Stage::Confirm, IdeviceError::ImageNotMounted, "not-installed", true),
+                (Stage::Checking, std::io::Error::from(std::io::ErrorKind::TimedOut).into(), "link-lost.timeout", true),
+            ] {
+                assert_eq!(install_failure(stage, error), (reason.to_owned(), retry));
+            }
         }
         #[test]
         fn preparation_budget_covers_both_mirrors_and_installation() {

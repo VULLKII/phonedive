@@ -18,8 +18,12 @@ uint64_t skyphone_prepare_ddi(const char *device);
 bool skyphone_arm_ddi(uint64_t token);
 uint8_t skyphone_ddi_stage(uint64_t token);
 size_t skyphone_ddi_failure(uint64_t token, uint8_t *out, size_t capacity);
+size_t skyphone_ddi_reason(uint64_t token, uint8_t *out, size_t capacity);
 void skyphone_finish_ddi(uint64_t token);
 void skyphone_set_ddi_dir(const char *path);
+
+// Why the last pairing attempt failed (pair-setup.rs)
+size_t phonedive_pair_reason(uint8_t *out, size_t capacity);
 
 // Deterministic key-release tracking (key-completion.rs)
 typedef void (*PhoneDiveKeyCallback)(uint64_t id, bool success);

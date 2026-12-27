@@ -131,6 +131,12 @@ patch('Vendor/idevice/idevice/src/remote_pairing/responder.rs', [
         )));''',
      '''    if entries.iter().any(|e| e.tlv_type == Tt::ErrorResponse) {
         return Err(RemotePairingError::PairingRejected(String::new()).into());'''),
+    # iOS still knows this identity from an older pairing.
+    ('''            return Err(IdeviceError::UnexpectedResponse(
+                "device requested pair-verify;''',
+     '''            self.setup_stage = "pair_setup_known";
+            return Err(IdeviceError::UnexpectedResponse(
+                "device requested pair-verify;'''),
     ('        let m3 = self.recv_pairing_tlv().await?;',
      '        self.setup_stage = "pair_setup_sent";\n        let m3 = self.recv_pairing_tlv().await?;\n        self.setup_stage = "pair_setup_received";'),
     ('        let m5 = self.recv_pairing_tlv().await?;',
@@ -149,6 +155,8 @@ patch('Vendor/idevice/idevice/src/services/core_device/hid.rs', [
 patch('Rust/DeviceHubFFI/src/protocol.rs', [
     ('use std::{\n    collections::',
      '#[path = "pair-setup.rs"]\nmod setup;\n\nuse std::{\n    collections::'),
+    ('=> run_pairing(operation, emitter, persistence).await,',
+     '=> setup::recorded(run_pairing(operation, emitter, persistence)).await,'),
     ('''        KeyboardIntent::Tap { usage, modifiers } => {
             if next.insert(usage, modifiers).is_some() {
                 return Err(invalid_keyboard_transition());
@@ -478,6 +486,43 @@ python3 ../../Scripts/enable-quick-launch.py
 # Backport iOS 27 Cryptex1 DDI support + pair-setup diagnostics in the disposable build tree.
 mkdir -p Vendor/idevice/idevice/src/services/cryptexd
 patch --batch --forward -F 0 -p1 < "$project_root/Patches/idevice-cryptex.patch"
+# Apple's signing server: stop after 20 seconds, so the app can try again and name the cause,
+# and keep only the status number when Apple declines.
+python3 - <<'PY'
+from pathlib import Path
+p = Path('Vendor/idevice/idevice/src/tss.rs')
+s = p.read_text()
+for before, after in [
+    ("""        let response = crate::http::HttpRequest::post(TSS_CONTROLLER_ACTION_URL)
+""", """        let request = crate::http::HttpRequest::post(TSS_CONTROLLER_ACTION_URL)
+"""),
+    ("""            .body(plist_to_xml_bytes(&self.inner))
+            .send()
+            .await?;
+""", """            .body(plist_to_xml_bytes(&self.inner))
+            .send();
+        let response = tokio::time::timeout(std::time::Duration::from_secs(20), request)
+            .await
+            .map_err(|_| IdeviceError::Socket(std::io::ErrorKind::TimedOut.into()))??;
+"""),
+    ("""    let payload = response.strip_prefix(TSS_SUCCESS_PREFIX).ok_or_else(|| {
+""", """    let declined = response
+        .strip_prefix("STATUS=")
+        .and_then(|rest| rest.split('&').next())
+        .and_then(|status| status.parse::<u16>().ok())
+        .filter(|status| *status != 0);
+    if let Some(status) = declined {
+        return Err(IdeviceError::UnexpectedResponse(format!(
+            "TSS declined the request with status {status}"
+        )));
+    }
+    let payload = response.strip_prefix(TSS_SUCCESS_PREFIX).ok_or_else(|| {
+"""),
+]:
+    assert s.count(before) == 1, f'tss.rs: expected 1 match for {before!r}, found {s.count(before)}'
+    s = s.replace(before, after)
+p.write_text(s)
+PY
 # Enable DVT RemoteServerClient in idevice (uses already-locked ns-keyed-archive & tokio-macros)
 # for native on-device iOS Accessibility UI Tree (`com.apple.accessibility.axAuditDaemon.remoteAXService`).
 python3 - <<'PY'

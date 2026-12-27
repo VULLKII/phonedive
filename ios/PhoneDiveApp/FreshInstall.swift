@@ -9,7 +9,9 @@ enum FreshInstall {
         let files = FileManager.default
         run(documents: files.urls(for: .documentDirectory, in: .userDomainMask)[0],
             support: files.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]) {
-            for service in ["app.phonedive.secrets", "\(Bundle.main.bundleIdentifier ?? "app.phonedive").pairing"] {
+            let pairing = "\(Bundle.main.bundleIdentifier ?? "app.phonedive").pairing"
+            // The names of `PairingVaults.services`.
+            for service in ["app.phonedive.secrets", pairing, "\(pairing).2"] {
                 SecItemDelete([kSecClass: kSecClassGenericPassword, kSecAttrService: service] as CFDictionary)
             }
         }

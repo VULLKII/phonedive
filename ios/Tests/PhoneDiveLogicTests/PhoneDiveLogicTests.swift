@@ -561,6 +561,85 @@ struct LoopbackAndFaultTests {
         #expect(report.contains("Developer Mode: on"))
     }
 
+    @Test("PD-42 names its cause, and the report carries only its fixed words")
+    func preparationFailureCauses() throws {
+        func fault(_ reason: String, _ stage: String = "checking") -> DiagnosticFault {
+            .ddiFailed(reason: reason, stage: stage)
+        }
+        let expected = [
+            ("download.timeout", "download"), ("apple-offline.timeout", "apple"), ("apple-refused.94", "refused"),
+            ("no-identifiers.1", "install"), ("unsupported", "unsupported"), ("restart.mounted", "restart"),
+            ("install-refused.37", "install"), ("not-installed", "install"), ("no-space", "space"),
+            ("link-lost.inventory", "retry")
+        ]
+        for (reason, key) in expected {
+            #expect(fault(reason).code == 42)
+            #expect(fault(reason).messageKey == "fault.pd42.\(key).msg")
+        }
+        #expect(fault("", "signing").messageKey == "fault.pd42.apple.msg")
+        #expect(fault("", "controls").messageKey == "fault.pd42.restart.msg")
+        #expect(fault("", "checking").messageKey == "fault.pd42.msg")
+
+        // Every text exists in both languages.
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("PhoneDiveApp/Resources")
+        for language in ["en", "ar"] {
+            let data = try Data(contentsOf: root.appendingPathComponent("\(language).lproj/Localizable.strings"))
+            let table = try #require(try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: String])
+            for (reason, _) in expected {
+                #expect(table[fault(reason).messageKey] != nil && table[fault(reason).stepsKey] != nil)
+            }
+        }
+
+        #expect(DiagnosticFault.ddiRetryHelps(reason: "link-lost.timeout", stage: "transfer"))
+        #expect(DiagnosticFault.ddiRetryHelps(reason: "", stage: "checking"))
+        #expect(!DiagnosticFault.ddiRetryHelps(reason: "apple-refused.94", stage: "signing"))
+        #expect(!DiagnosticFault.ddiRetryHelps(reason: "", stage: "controls"))
+
+        func report(_ fault: DiagnosticFault) -> String {
+            DiagnosticsReport.build(fault: fault, routeMode: "PhoneDive Tunnel", network: .wifi, port: 49152,
+                                    devMode: true, transport: "", steps: ["1.0s ddi-signing", "2.0s ddi-failed"])
+        }
+        #expect(report(fault("apple-offline.http_503")).contains("Preparation: apple-offline.http_503"))
+        #expect(report(fault("", "signing")).contains("Preparation: stopped.signing"))
+        #expect(report(fault("no-space")).contains("1.0s ddi-signing\n2.0s ddi-failed"))
+        #expect(!report(fault("SECRET.name")).contains("SECRET"))
+        #expect(!report(fault("link-lost.Omar's iPhone")).contains("Omar"))
+        #expect(!report(DiagnosticFault.pairRejected.traced("restart.x")).contains("Preparation"))
+    }
+
+    @Test("A failed pairing names its cause in both languages and in the report")
+    func pairingFailureCauses() throws {
+        let expected: [(String, Int, String)] = [
+            ("timeout.sent", 12, "fault.pd12"), ("pairing_listener_accept_failed.pairing_listener", 12, "fault.pd12"),
+            ("stopped.pairingTimedOut.listed", 12, "fault.pd12"),
+            ("closed.sent", 13, "fault.pd13"), ("peer.received", 13, "fault.pd13"),
+            ("auth.received", 13, "fault.pd13.code"), ("response.known", 13, "fault.pd13.known"),
+            ("response.pair_setup", 13, "fault.pd13.other"), ("saveDeadline.saving", 13, "fault.pd13.other"),
+            ("pairing_listener_bind_failed.pairing_listener", 13, "fault.pd13.other"),
+            ("stopped.secureConnectionFailed.starting", 13, "fault.pd13.other")
+        ]
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("PhoneDiveApp/Resources")
+        let tables = try ["en", "ar"].map { language in
+            let data = try Data(contentsOf: root.appendingPathComponent("\(language).lproj/Localizable.strings"))
+            return try #require(try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: String])
+        }
+        func report(_ fault: DiagnosticFault) -> String {
+            DiagnosticsReport.build(fault: fault, routeMode: "PhoneDive Tunnel", network: .wifi, port: nil, devMode: true,
+                                    transport: "", steps: ["1.0s pair-start", "2.0s pair-listed", "3.0s pair-saved", "4.0s pair-err"])
+        }
+        for (reason, code, key) in expected {
+            let fault = DiagnosticFault.pairFailed(reason: reason)
+            #expect(fault.code == code && fault.messageKey == "\(key).msg" && fault.stepsKey == "\(key).steps", "\(reason)")
+            for table in tables { #expect(table[fault.messageKey] != nil && table[fault.stepsKey] != nil) }
+            #expect(report(fault).contains("Pairing: \(reason)\n"), "\(reason)")
+        }
+        #expect(report(.pairFailed(reason: "closed.sent")).contains("1.0s pair-start\n2.0s pair-listed\n3.0s pair-saved\n4.0s pair-err"))
+        #expect(!report(.pairFailed(reason: "SECRET.name")).contains("SECRET"))
+        #expect(!report(.pairFailed(reason: "closed.Omar's iPhone")).contains("Omar"))
+    }
+
     @Test("Session fault classifier maps provider errors to coded one-tap fixes and strict transient retry rules")
     func sessionFaultClassificationAndPresets() {
         let limit = DiagnosticFault.classifySession(provider: "ChatGPT", message: "HTTP 429 usage limit reached")
