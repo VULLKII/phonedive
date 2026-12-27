@@ -568,3 +568,11 @@
 "about.deepseek" = "مهام سريعة وقليلة التكلفة خطوة بخطوة.";
 "about.openrouter" = "مئات النماذج بمفتاح واحد.";
 "about.claude" = "يعمل عبر جسر Claude على حاسوبك.";
+
+"update.title" = "نسخة جديدة من PhoneDive جاهزة";
+"update.detail" = "اضغط «تحديث» لفتح TestFlight، ثم اضغط «تحديث» هناك. تبقى إعداداتك والاقتران.";
+"update.button" = "تحديث";
+"update.later" = "ليس الآن";
+"update.check" = "النسخة %@ · تحقق من التحديثات";
+"update.none" = "لديك أحدث نسخة.";
+"update.failed" = "تعذّر التحقق الآن. حاول لاحقًا.";

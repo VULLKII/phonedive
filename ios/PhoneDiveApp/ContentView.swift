@@ -22,6 +22,8 @@ struct ContentView: View {
     @State private var authBusy = false
     @State private var authStatus = ""
     @State private var checkingKey = false
+    @State private var updates = UpdateCheck()
+    @State private var updateAnswer = ""
     @State private var skydiveAuthBusy = false
     @State private var skydiveAuthStatus = ""
     @State private var refreshingModels = false
@@ -80,6 +82,7 @@ struct ContentView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         headerBar
+                        if updates.newerBuild != nil && !agent.sessionActive { updateCard }
                         if needsOnboarding {
                             setupChecklistCard
                             if let err = agent.errorBanner, !err.isEmpty {
@@ -120,6 +123,7 @@ struct ContentView: View {
         .tint(accentBlue)
         .preferredColorScheme(.light)
         .onAppear { refreshMicState() }
+        .task { await updates.check() }
         .onChange(of: agent.controller.isReady, initial: true) { _, ready in
             if ready { agent.checkedDevice = agent.controller.reachableDevice?.id.rawValue }
             else if agent.controller.lastFault != nil { agent.checkedDevice = nil }
@@ -129,6 +133,7 @@ struct ContentView: View {
             if phase == .active {
                 refreshMicState()
                 Task { await agent.resumePhoneControl() }
+                Task { await updates.check() }
             }
         }
         .sheet(isPresented: $showPairingSheet, onDismiss: { refreshMicState() }) {
@@ -406,6 +411,33 @@ struct ContentView: View {
     }
 
     /// A slim one-time tip. A tap shows how to do it.
+    private var updateCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(t("update.title")).font(.headline)
+            setupDetail(t("update.detail"))
+            setupPrimaryButton(t("update.button")) { UIApplication.shared.open(UpdateCheck.testFlight) }
+            setupLinkButton(t("update.later")) { withAnimation { updates.later() } }
+        }
+        .padding(16)
+        .diveCard(radius: 22)
+    }
+
+    private var updateCheckRow: some View {
+        VStack(spacing: 2) {
+            setupLinkButton(f("update.check", UpdateCheck.currentVersion)) {
+                Task {
+                    switch await updates.check(asked: true) {
+                    case .newer: updateAnswer = t("update.title")
+                    case .none: updateAnswer = t("update.none")
+                    case .failed: updateAnswer = t("update.failed")
+                    }
+                }
+            }
+            if !updateAnswer.isEmpty { Text(updateAnswer).font(.footnote).foregroundStyle(textMuted) }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
     private var shortcutTip: some View {
         VStack(spacing: 2) {
             HStack(spacing: 0) {
@@ -579,6 +611,7 @@ struct ContentView: View {
                         recoveryHelp
                             .padding(16)
                             .diveCard(radius: 22)
+                        updateCheckRow
                     }
                     .padding(.horizontal, 18)
                     .padding(.top, 12)

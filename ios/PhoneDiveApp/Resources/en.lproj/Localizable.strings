@@ -568,3 +568,11 @@
 "about.deepseek" = "Fast, low-cost step-by-step tasks.";
 "about.openrouter" = "Hundreds of models with one key.";
 "about.claude" = "Runs through the Claude bridge on your computer.";
+
+"update.title" = "A new PhoneDive is ready";
+"update.detail" = "Tap Update to open TestFlight, then tap Update there. Your settings and pairing stay.";
+"update.button" = "Update";
+"update.later" = "Not now";
+"update.check" = "Version %@ · Check for updates";
+"update.none" = "You have the newest version.";
+"update.failed" = "Can't check now. Try again later.";
