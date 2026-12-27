@@ -91,7 +91,7 @@ The menu name depends on your phone brand:
 
 ### iPhone (iOS 27+)
 
-Internal testers can install PhoneDive from their team invitation in TestFlight. There is no public invitation yet. Pair on a trusted Wi-Fi network and check the target before connecting an assistant. The local VPN can interrupt another VPN. Review the Developer Mode and download prompts.
+Install PhoneDive from the [public TestFlight beta](https://testflight.apple.com/join/A5Wsd5dq). It needs iOS 27 or later. Pair on a trusted Wi-Fi network and check the target before connecting an assistant. The local VPN can interrupt another VPN. Review the Developer Mode and download prompts.
 
 #### Build from source with Xcode 27
 
