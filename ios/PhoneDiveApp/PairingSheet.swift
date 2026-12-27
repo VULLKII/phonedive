@@ -135,6 +135,8 @@ struct PairingSheet: View {
     /// Automatically retries only transient connection faults (up to 2 times) with a visible Cancel button;
     /// never silently retries denied permissions, unconfirmed taps, or account refusals.
     private func autoAdvance() async {
+        // The download runs with the local tunnel off. Do not start the tunnel or a connection during it.
+        guard !c.preparingDDI else { return }
         c.refreshTunnelStatus()
         // The first time, iOS shows a VPN question. Wait for the user to read the explanation first.
         let firstTime = c.tunnelProfileMissing

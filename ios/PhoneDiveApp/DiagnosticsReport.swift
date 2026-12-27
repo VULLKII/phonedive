@@ -250,7 +250,7 @@ enum DiagnosticsReport {
         }
         let known = Set(["pair-start", "pair-complete", "pair-err", "connect-start", "tunnel-start",
                          "tunnel-up", "tunnel-err", "devmode-off", "ddi-missing", "proxy-intercept",
-                         "loopback-fallback", "connected-bonjour", "bonjour-err", "retry-err"])
+                         "loopback-fallback", "connected-bonjour", "bonjour-err", "retry-err", "session-start-err"])
         let events = steps.suffix(24).filter { line in
             let fields = line.split(separator: " ", omittingEmptySubsequences: false)
             guard fields.count == 2, known.contains(String(fields[1])), fields[0].last == "s",

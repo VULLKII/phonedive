@@ -167,6 +167,9 @@ final class PhoneController {
     }
 
     private(set) var needsDDIPreparation = false
+    /// Why the native session ended. The native worker connects after `start()` returns, so a missing
+    /// developer image arrives here and not as an error thrown by the connector.
+    @ObservationIgnored private var sessionEndError: (any Error)?
     private(set) var preparingDDI = false
     private(set) var ddiStage: DDIPreparationStage = .connecting
     private(set) var ddiDownloadPercent: Int = 0
@@ -737,7 +740,16 @@ final class PhoneController {
         }
         defer { pollTask.cancel() }
 
-        let ok = await connect(to: target)
+        var ok = await connect(to: target)
+        if !ok, !Task.isCancelled, skyphone_ddi_stage(token) >= DDIPreparationStage.confirm.rawValue {
+            // Some control services register later than the image. Start again from a clean route one time.
+            // This only checks the connection: the token is used, so nothing is installed again.
+            recordTimeline("ddi-recheck")
+            await disconnect()
+            if !usingSharedVPN { await stopTunnel() }
+            try? await Task.sleep(for: .milliseconds(3500))
+            ok = await connect(to: target)
+        }
         if ok {
             DDIStaging.discard()
             needsDDIPreparation = false
@@ -1041,6 +1053,7 @@ final class PhoneController {
 
     private func attachSession(_ newSession: DeviceSession, name: String, keepCaptureOnFailure: Bool = false) async -> Bool {
         session = newSession
+        sessionEndError = nil
         UserDefaults.standard.set(newSession.device.id.rawValue, forKey: lastDeviceIDKey)
         inputReady = false
         if !keepCaptureOnFailure {
@@ -1071,8 +1084,9 @@ final class PhoneController {
                 }
             } catch {
                 guard let self, !Task.isCancelled else { return }
-                self.lastError = error.localizedDescription
-                self.statusMessage = L10n.f("ctrl.session_ended", error.localizedDescription)
+                self.sessionEndError = error
+                self.lastError = Self.friendlyConnectError(error)
+                self.statusMessage = self.lastError!
                 if self.nativePNGPaused && !self.sharingDisplay {
                     await self.detachControlSessionOnly()
                 } else {
@@ -1081,13 +1095,22 @@ final class PhoneController {
             }
         }
 
-        // Wait up to 4 seconds for inputReady (and first frame unless external capture paused native PNGs).
-        let deadline = ContinuousClock.now.advanced(by: .seconds(4))
+        // Wait for inputReady (and first frame unless external capture paused native PNGs).
+        // The developer image is signed and installed inside this session, so wait for the native
+        // limit (`PREPARATION_TIMEOUT`, 340 seconds) then. A failure ends the session and this wait,
+        // so a longer limit only helps a slow iPhone that still answers.
+        let limit = preparingDDI ? 345 : (keepCaptureOnFailure ? 4 : 12)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(limit))
         while !Task.isCancelled && hasSession && ContinuousClock.now < deadline && !isReady {
             try? await Task.sleep(for: .milliseconds(100))
         }
         connecting = false
         guard isReady, !Task.isCancelled else {
+            if let error = sessionEndError {
+                lastFault = Self.mapConnectFault(error)
+                needsDDIPreparation = lastFault == .ddiMissing
+                recordTimeline(needsDDIPreparation ? "ddi-missing" : "session-start-err")
+            }
             lastError = lastError ?? L10n.t("ctrl.disconnected")
             statusMessage = lastError!
             if keepCaptureOnFailure {
@@ -1127,8 +1150,9 @@ final class PhoneController {
         case .ended(let error):
             inputReady = false
             if let error {
-                lastError = error.localizedDescription
-                statusMessage = L10n.f("ctrl.ended", error.localizedDescription)
+                sessionEndError = error
+                lastError = Self.friendlyConnectError(error)
+                statusMessage = lastError!
             } else {
                 statusMessage = L10n.t("ctrl.disconnected")
             }
