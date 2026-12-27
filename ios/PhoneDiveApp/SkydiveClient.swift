@@ -179,6 +179,7 @@ final class SkydiveClient: LiveSessionClient {
         self.controller = controller
     }
 
+    static let startedOnceKey = "skydive.startedOnce"
     var inPlace = false
     var prepareControl: (() async -> Bool)?
     private var lastCaptureSent = 0.0
@@ -233,8 +234,8 @@ final class SkydiveClient: LiveSessionClient {
         }
         screen.onReady = { [weak self] in
             guard let self, !self.closed else { return }
-            self.onPhase?(.thinking, L10n.t("skydive.status.connecting"))
-            self.onLog?("skydive: screen + mic ready, connecting WebRTC")
+            self.onPhase?(.thinking, L10n.t(self.inPlace ? "skydive.status.connecting" : "skydive.status.close_panel"))
+            self.onLog?("skydive: screen + mic ready")
             self.startCall(earlier: nil)
         }
         // An in-app start already has an established local route. No SDP is
@@ -362,7 +363,8 @@ final class SkydiveClient: LiveSessionClient {
                     }
                     try Task.checkCancellation()
                 } else if earlier == nil {
-                    try await self.waitForActiveApp(limit: 30)
+                    try await self.waitForPanelToClose(limit: 45)
+                    self.onPhase?(.thinking, L10n.t("skydive.status.connecting"))
                 }
                 try await self.connectWebRTC(capture: capture, earlier: earlier)
             } catch is CancellationError {
@@ -402,15 +404,26 @@ final class SkydiveClient: LiveSessionClient {
         }
     }
 
-    private func waitForActiveApp(limit: Double) async throws {
-        // Wait briefly after the ScreenCaptureKit system sheet dismisses.
+    /// Waits until iOS's sharing panel is closed. The user has already approved sharing at this point.
+    private func waitForPanelToClose(limit: Double) async throws {
+        var panel = SkydiveSharePanel()
         let deadline = now + limit
         while now < deadline {
             try Task.checkCancellation()
-            if UIApplication.shared.applicationState == .active || rejoins > 0 { return }
+            let state = UIApplication.shared.applicationState
+            switch panel.step(active: state == .active, covered: state == .inactive && mediaAlive, at: now) {
+            case .ready:
+                return
+            case .close:
+                let point = SkydiveSharePanel.outside
+                let sent = await controller.performSkydiveGesture(.tap(point.x, point.y))
+                onLog?("skydive: tapped outside the sharing panel (\(sent ? "sent" : "not sent"))")
+            case .wait:
+                break
+            }
             try await Task.sleep(for: .milliseconds(75))
         }
-        throw SkydiveAuthError(L10n.t("setup.fix_control"), accountIssue: true)
+        throw SkydiveAuthError(L10n.t("skydive.panel_open"), accountIssue: true)
     }
 
     private struct OfferBundle {
@@ -553,6 +566,7 @@ final class SkydiveClient: LiveSessionClient {
         viewRevision &+= 1
         changeView(viewRevision, after: earlier == nil ? departed : now - 0.001)
         recovery.restored()
+        UserDefaults.standard.set(true, forKey: Self.startedOnceKey)
         lastContextAt = now
         hadAXConnection = controller.uiTree.isConnected
         lastAxReopenAt = 0

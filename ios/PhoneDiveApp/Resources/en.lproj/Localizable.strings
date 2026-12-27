@@ -467,6 +467,13 @@
 "skydive.note" = "Connects directly to OpenAI Skydive over WebRTC (same flow as Mobile Dive). Requires a ChatGPT account with Skydive access (Pro, Business Premium, or Plus trial). When you start, choose Share Entire Screen and enable Microphone.";
 "skydive.status.share" = "Share screen & mic to start Skydive…";
 "skydive.status.connecting" = "Connecting to Skydive…";
+"skydive.share_title" = "iPhone will ask to share your screen";
+"skydive.share_after" = "The panel stays open after sharing starts. PhoneDive begins when it closes.";
+"skydive.share_step1" = "Turn on Microphone";
+"skydive.share_step2" = "Choose Share Entire Screen";
+"skydive.share_step3" = "Tap outside the panel to close it";
+"skydive.status.close_panel" = "Tap outside the panel to close it";
+"skydive.panel_open" = "The screen sharing panel stayed open, so Skydive could not start.";
 "tts.neural.title" = "Local AI Voice";
 "tts.neural.preparing" = "Downloading local AI voice (Paradee-8M)… %d%%";
 "tts.neural.ready" = "Paradee-8M local neural voice ready (~100 ms offline, works behind other apps).";
@@ -527,7 +534,7 @@
 "fault.pd60.steps" = "Check your plan or API key, or switch to another assistant without resetting pairing.";
 "fault.pd61.title" = "Screen sharing stopped";
 "fault.pd61.msg" = "Screen sharing ended before the task could continue.";
-"fault.pd61.steps" = "End any other screen sharing, unlock your iPhone, and try again.";
+"fault.pd61.steps" = "Tap Try again. When sharing starts, tap outside the panel to close it. End any other screen sharing first.";
 "fault.pd62.title" = "Microphone unavailable";
 "fault.pd62.msg" = "Voice input could not start without microphone access.";
 "fault.pd62.steps" = "Switch to Type Only right now, or enable Microphone in iOS Settings.";

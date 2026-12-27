@@ -881,6 +881,36 @@ public enum SkydiveScreenFit {
     }
 }
 
+/// iOS keeps its sharing panel open after sharing starts, until something outside the panel is tapped.
+/// PhoneDive is not active during that time, so the session cannot start.
+public struct SkydiveSharePanel: Sendable {
+    public enum Step: Equatable, Sendable { case wait, close, ready }
+    /// Beside the panel, below the area of notification banners, and on no PhoneDive button.
+    public static let outside = (x: 0.05, y: 0.36)
+
+    private let closeAfter: [Double] = [1.0, 3.0]
+    private var closes = 0
+    private var startedAt: Double?
+    private var activeSince: Double?
+
+    public init() {}
+
+    /// `covered` is true when the app is on screen under a system panel (`UIApplication.State.inactive`).
+    public mutating func step(active: Bool, covered: Bool, at time: Double) -> Step {
+        let start = startedAt ?? time
+        startedAt = start
+        guard !active else {
+            let since = activeSince ?? time
+            activeSince = since
+            return time - since >= 0.28 ? .ready : .wait
+        }
+        activeSince = nil
+        guard covered, closes < closeAfter.count, time - start >= closeAfter[closes] else { return .wait }
+        closes += 1
+        return .close
+    }
+}
+
 /// 2-minute inactivity limit matching Mobile Dive's `QuietLimit`.
 /// Ends a forgotten open session automatically unless speech/mic sound (`level > 0.2`) is present.
 public enum SkydiveQuietLimit {

@@ -139,6 +139,9 @@ struct ContentView: View {
         .sheet(isPresented: $showPairingSheet, onDismiss: { refreshMicState() }) {
             PairingSheet(agent: agent).environment(\.layoutDirection, direction)
         }
+        .sheet(isPresented: $agent.showShareGuide, onDismiss: { agent.closeShareGuide() }) {
+            shareGuide.environment(\.layoutDirection, direction)
+        }
         .sheet(isPresented: $showSettingsSheet) {
             settingsSheet.environment(\.layoutDirection, direction)
         }
@@ -157,6 +160,41 @@ struct ContentView: View {
         .sheet(isPresented: $showReplyInbox) {
             ReplyInboxSheet(agent: agent).environment(\.layoutDirection, direction)
         }
+    }
+
+    // MARK: - Sharing guide
+
+    private var shareGuide: some View {
+        let steps = agent.prefs.micMode == .type ? [2, 3] : [1, 2, 3]
+        return VStack(alignment: .leading, spacing: 20) {
+            Text(t("skydive.share_title"))
+                .font(.title2.weight(.bold))
+            VStack(alignment: .leading, spacing: 16) {
+                ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
+                    Label {
+                        Text(t("skydive.share_step\(step)")).fixedSize(horizontal: false, vertical: true)
+                    } icon: {
+                        Image(systemName: "\(index + 1).circle.fill").foregroundStyle(accentBlue)
+                    }
+                }
+            }
+            .font(.body.weight(.semibold))
+            Text(t("skydive.share_after"))
+                .font(.subheadline)
+                .foregroundStyle(DivePalette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button(t("pair.continue")) { agent.acceptShareGuide() }
+                .buttonStyle(DiveButtonStyle(.primary, large: true))
+        }
+        .foregroundStyle(textPrimary)
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .presentationDetents([.height(390), .large])
+        .presentationBackground(Color.white)
+        .presentationDragIndicator(.visible)
+        .preferredColorScheme(.light)
+        .onAppear { agent.shareGuideAppeared() }
     }
 
     // MARK: - First-time setup

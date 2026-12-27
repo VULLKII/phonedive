@@ -1032,6 +1032,35 @@ struct CanvasDrawingTests {
         #expect(filter.isEcho("battery is at eighty four percent", at: 112.0) == false)
     }
 
+    @Test("Skydive waits for the sharing panel, closes it at most twice, and starts when PhoneDive is active")
+    func skydiveSharePanelChecks() {
+        var open = SkydiveSharePanel()
+        var closes = [Double]()
+        for tick in 0...400 {
+            let time = Double(tick) * 0.1
+            if open.step(active: false, covered: true, at: time) == .close { closes.append(time) }
+        }
+        #expect(closes == [1.0, 3.0])
+        #expect(open.step(active: true, covered: false, at: 41.0) == .wait)
+        #expect(open.step(active: true, covered: false, at: 41.3) == .ready)
+
+        // A short return to PhoneDive does not count, and a different app is never tapped.
+        var away = SkydiveSharePanel()
+        #expect(away.step(active: true, covered: false, at: 0) == .wait)
+        #expect(away.step(active: false, covered: false, at: 0.1) == .wait)
+        #expect(away.step(active: false, covered: false, at: 5) == .wait)
+        #expect(away.step(active: true, covered: false, at: 6) == .wait)
+        #expect(away.step(active: true, covered: false, at: 6.3) == .ready)
+    }
+
+    @Test("Session faults are found in the Arabic messages too")
+    func arabicSessionFaults() {
+        func code(_ message: String) -> Int { DiagnosticFault.classifySession(provider: "Skydive", message: message).code }
+        #expect(code("بقيت نافذة مشاركة الشاشة مفتوحة، فلم يبدأ Skydive.") == 61)
+        #expect(code("The screen sharing panel stayed open, so Skydive could not start.") == 61)
+        #expect(code("تحقق من التحكم بالهاتف") == 63)
+    }
+
     @Test("SkydiveQuietLimit respects 120s inactivity and active sound")
     func skydiveQuietLimitChecks() {
         #expect(SkydiveQuietLimit.isOver(119.9, sound: false) == false)

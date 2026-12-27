@@ -187,13 +187,15 @@ struct DiagnosticFault: Equatable, Sendable {
             lower.contains("quota") || lower.contains("credit") || lower.contains("402") {
             return sessionUsageLimit.traced(provider)
         }
-        if lower.contains("microphone") || lower.contains("record permission") || lower.contains("no microphone") {
+        if lower.contains("microphone") || lower.contains("record permission") || lower.contains("no microphone") || lower.contains("الميكروفون") {
             return sessionMicrophone.traced(provider)
         }
-        if lower.contains("screen sharing") || lower.contains("share entire screen") || lower.contains("locked") {
+        if lower.contains("screen sharing") || lower.contains("share entire screen") || lower.contains("locked") ||
+            lower.contains("مشاركة الشاشة") {
             return sessionSharing.traced(provider)
         }
-        if lower.contains("control") || lower.contains("pair") || lower.contains("tunnel") || lower.contains("home") {
+        if lower.contains("control") || lower.contains("pair") || lower.contains("tunnel") || lower.contains("home") ||
+            lower.contains("التحكم") {
             return sessionControls.traced(provider)
         }
         if lower.contains("401") || lower.contains("403") || lower.contains("api key") ||

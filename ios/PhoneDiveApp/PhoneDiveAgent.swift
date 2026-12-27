@@ -255,6 +255,14 @@ final class PhoneDiveAgent {
             setPhase(.error, status: loc("status.ready_no_control"))
             return
         }
+        if prefs.provider == .skydive && !startingInPlace {
+            let accepted = await explainSharing()
+            guard generation == sessionGeneration, !Task.isCancelled else { return }
+            guard accepted else {
+                setPhase(.idle, status: loc("status.ready"))
+                return
+            }
+        }
         if prefs.shareDisplay && prefs.provider != .skydive {
             let started = await controller.beginDisplaySharing { [weak self] in
                 Task { @MainActor in await self?.stopSession() }
@@ -300,6 +308,46 @@ final class PhoneDiveAgent {
         appendLog("session started (\(prefs.provider.displayName))")
     }
 
+    // MARK: - Sharing Guide
+
+    /// Shows the steps of iOS's sharing panel. The panel blurs PhoneDive, so the user must read them before it opens.
+    var showShareGuide = false
+    @ObservationIgnored private var shareGuideWait: CheckedContinuation<Bool, Never>?
+    @ObservationIgnored private var shareGuideSeen = false
+    @ObservationIgnored private var shareGuideAccepted = false
+
+    /// Returns false when the user closes the guide. Asks only until one Skydive session has started on this iPhone.
+    private func explainSharing() async -> Bool {
+        guard !UserDefaults.standard.bool(forKey: SkydiveClient.startedOnceKey),
+              UIApplication.shared.applicationState == .active else { return true }
+        shareGuideSeen = false
+        shareGuideAccepted = false
+        showShareGuide = true
+        // Another open sheet can keep the guide from showing. Start without it then.
+        let unseen = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard let self, !Task.isCancelled, !self.shareGuideSeen else { return }
+            self.shareGuideAccepted = true
+            self.closeShareGuide()
+        }
+        defer { unseen.cancel() }
+        return await withCheckedContinuation { shareGuideWait = $0 }
+    }
+
+    func shareGuideAppeared() { shareGuideSeen = true }
+
+    func acceptShareGuide() {
+        shareGuideAccepted = true
+        showShareGuide = false
+    }
+
+    /// Runs after the guide is gone, so that iOS can present its own panel.
+    func closeShareGuide() {
+        showShareGuide = false
+        shareGuideWait?.resume(returning: shareGuideAccepted)
+        shareGuideWait = nil
+    }
+
     /// Action Button / Siri toggle: starts a session if idle, or cleanly stops an active session.
     func toggleFromCurrentApp() async -> Bool {
         if sessionActive {
@@ -339,6 +387,8 @@ final class PhoneDiveAgent {
     func stopSession() async {
         sessionGeneration &+= 1
         sessionActive = false
+        shareGuideAccepted = false
+        closeShareGuide()
         echoFilter.clear()
         controller.endDisplaySharing()
         clearQueue()
