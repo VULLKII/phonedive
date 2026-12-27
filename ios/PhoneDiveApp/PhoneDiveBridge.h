@@ -48,6 +48,11 @@ uint64_t phonedive_perform_touch_path(const double *xs, const double *ys, const 
 uint64_t phonedive_perform_shortcut(uint8_t kind, PhoneDiveFastCallback callback);
 void phonedive_cancel_fast_op(uint64_t id);
 
+// Clipboard writes that also work while PhoneDive is in the background (pasteboard.rs)
+bool phonedive_clip_available(void);
+uint64_t phonedive_clip_set(const char *utf8, PhoneDiveFastCallback callback);
+void phonedive_clip_restore(void);
+
 // Custom WebRTC RTCAudioDevice for Skydive ScreenCaptureKit mic streaming (SkydiveSoloAudio.m)
 #ifdef __OBJC__
 #import "SkydiveSoloAudio.h"

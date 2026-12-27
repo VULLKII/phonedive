@@ -263,10 +263,12 @@ enum Grammar {
         case "type", "replace", "type_enter":
             if let quoted {
                 let extraWords = words.filter { $0.text != "->" }
-                guard extraWords.isEmpty && nums.isEmpty else { return nil }
+                // Models also write `type "text" 3` for `#3`.
+                let bareRef = ref == nil && quotes.count == 1 && nums.count == 1 && nums[0] > 0 ? nums[0] : nil
+                guard extraWords.isEmpty && (nums.isEmpty || bareRef != nil) else { return nil }
                 if quotes.count == 1 && words.contains(where: { $0.text == "->" }) { return nil }
                 let targetField = quotes.count > 1 ? quotes[1] : nil
-                return quoted.isEmpty ? nil : Cmd(verb: verb, ref: ref, text: quoted, word: targetField, raw: s)
+                return quoted.isEmpty ? nil : Cmd(verb: verb, ref: ref ?? bareRef, text: quoted, word: targetField, raw: s)
             }
             // Allow bare single-token shorthand only (never swallow prose sentences)
             let nonRef = rest.filter { !$0.text.hasPrefix("#") }

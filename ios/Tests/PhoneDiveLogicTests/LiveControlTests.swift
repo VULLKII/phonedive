@@ -47,6 +47,83 @@ struct LiveControlTests {
         #expect(!original.sameTarget(77, as: original))
     }
 
+    private func form(title: String, role: String = "text_field", native: Bool = true) -> ScreenObservation {
+        func element(_ id: Int, _ label: String, _ role: String, value: String = "", enabled: Bool = true) -> ScreenElement {
+            ScreenElement(id: id, label: label, gridX: 500, gridY: id * 60, box: CGRect(x: 0.1, y: 0.1, width: 0.2, height: 0.03),
+                role: role, value: value, clickable: role == "button", editable: role != "button", enabled: enabled,
+                source: native ? .axTree : .ocr)
+        }
+        return ScreenObservation(width: 1320, height: 2868, appHint: "Calendar",
+            elements: [element(1, "Done", "button", enabled: !title.isEmpty), element(2, "Title", role, value: title)],
+            fingerprint: 1, imageBase64: nil, somAnnotated: false, hasNativeUITree: native)
+    }
+
+    // Calendar, build 5: the app said typed "المستشفى" while the Title field stayed empty and Done stayed disabled.
+    @Test func reportsTextThatDidNotReachTheField() throws {
+        let type = try #require(Grammar.parse("type \"المستشفى\" #2"))
+        #expect(TypedTextCheck.warning(for: type, after: form(title: "")) != nil)
+        #expect(TypedTextCheck.warning(for: type, after: form(title: "المستشفى")) == nil)
+        let phone = try #require(Grammar.parse("type \"0791234567\""))
+        #expect(TypedTextCheck.warning(for: phone, after: form(title: "079 123 4567")) == nil)
+        // The screen cannot prove these cases, so there is no warning.
+        #expect(TypedTextCheck.warning(for: type, after: form(title: "", role: "secure_text_field")) == nil)
+        #expect(TypedTextCheck.warning(for: type, after: form(title: "", native: false)) == nil)
+        #expect(TypedTextCheck.warning(for: type, after: nil) == nil)
+        let emoji = try #require(Grammar.parse("type \"🎉\""))
+        #expect(TypedTextCheck.warning(for: emoji, after: form(title: "")) == nil)
+    }
+
+    // WhatsApp: Return came before the text and pressed "Don't Allow Paste". The app then said that it sent the message.
+    @Test func aMessageThatIsStillInTheBoxWasNotSent() throws {
+        let send = try #require(Grammar.parse("type_enter \"كيف حالكم؟ شو أخباركم؟\""))
+        #expect(TypedTextCheck.warning(for: send, after: form(title: "كيف حالكم؟ شو أخباركم؟"))?.contains("NOT sent") == true)
+        #expect(TypedTextCheck.warning(for: send, after: form(title: "")) == nil)
+        // An old message with the same words does not prove that the field has the text.
+        var chat = form(title: "").elements
+        chat.append(ScreenElement(id: 3, label: "Your message, كيف حالكم؟ شو أخباركم؟", gridX: 500, gridY: 300, box: .zero, source: .axTree))
+        chat[1] = ScreenElement(id: 2, label: "Compose message", gridX: 500, gridY: 900, box: .zero, role: "text_field", editable: true, focused: true, source: .axTree)
+        let screen = ScreenObservation(width: 1320, height: 2868, appHint: "WhatsApp", elements: chat, fingerprint: 2,
+            imageBase64: nil, somAnnotated: false, hasNativeUITree: true)
+        #expect(TypedTextCheck.check("كيف حالكم؟ شو أخباركم؟", in: screen) == .missing)
+    }
+
+    @Test func doesNotPressReturnWhileThePasteQuestionIsOpen() {
+        func screen(_ labels: [String], native: Bool = true) -> ScreenObservation {
+            ScreenObservation(width: 1320, height: 2868, appHint: "WhatsApp", elements: labels.enumerated().map {
+                ScreenElement(id: $0.offset, label: $0.element, gridX: 500, gridY: 500, box: .zero, role: "button", source: .axTree)
+            }, fingerprint: 3, imageBase64: nil, somAnnotated: false, hasNativeUITree: native)
+        }
+        let focused = ScreenObservation(width: 1320, height: 2868, appHint: "WhatsApp", elements: [
+            ScreenElement(id: 1, label: "Message", gridX: 500, gridY: 900, box: .zero, role: "text_field", editable: true, focused: true, source: .axTree)
+        ], fingerprint: 4, imageBase64: nil, somAnnotated: false, hasNativeUITree: true)
+        let english = screen(["Don’t Allow Paste", "Allow Paste"])
+        #expect(TypedTextCheck.pasteQuestion(in: english)?.id == 1)
+        #expect(TypedTextCheck.checkPaste("مرحبا", before: nil, after: english) == .missing)
+        #expect(TypedTextCheck.checkPaste("مرحبا", before: nil, after: screen(["Don’t Allow Paste", "Allow Paste"], native: false)) == .missing)
+        #expect(TypedTextCheck.checkPaste("Bonjour", before: focused, after: screen(["Refuser", "Autoriser"])) == .missing)
+        #expect(TypedTextCheck.checkPaste("مرحبا", before: nil, after: screen(["Home"])) == .unknown)
+    }
+
+    @Test func pastesWhenThePhoneHasASecondKeyboard() {
+        #expect(TypingLayout.keysAreAmbiguous(inputModes: ["en-US", "ar", "emoji"]))
+        #expect(TypingLayout.keysAreAmbiguous(inputModes: ["en-US", "fr-FR"]))
+        #expect(!TypingLayout.keysAreAmbiguous(inputModes: ["en-US", "en-GB", "emoji", "dictation"]))
+    }
+
+    @Test func namesADisabledButton() {
+        #expect(form(title: "").disabledTarget("Done")?.id == 1)
+        #expect(form(title: "المستشفى").disabledTarget("Done") == nil)
+        #expect(form(title: "").disabledTarget("Save") == nil)
+    }
+
+    @Test func acceptsABareElementNumberAfterText() {
+        #expect(Grammar.parse("type \"المستشفى\" 3")?.ref == 3)
+        #expect(Grammar.parse("type \"المستشفى\" #3")?.ref == 3)
+        #expect(Grammar.parse("type \"hello\" 3 4") == nil)
+        #expect(Grammar.parse("type \"hello\" 0") == nil)
+        #expect(Grammar.parse("type \"hello\" #3 4") == nil)
+    }
+
     @Test func completeTable() {
         let table = screen((1...60).map { "Sample item number \($0)" }).describe()
         #expect(table.count > 2200)

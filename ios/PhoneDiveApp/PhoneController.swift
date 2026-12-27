@@ -1193,6 +1193,11 @@ final class PhoneController {
 
     // MARK: - Observation (Native iOS UI Tree + Apple Vision OCR Hybrid)
 
+    /// iOS needs about 0.95 s to answer a UI tree request (measured on iOS 27.3: 0.92 to 1.07 s).
+    /// With a shorter wait, the app falls back to OCR, which cannot read icon buttons, Arabic text or disabled states.
+    /// After an action, the request already runs while the screen settles, so most of this wait is not extra time.
+    nonisolated static let freshTreeWaitMs = 1100
+
     /// Marks that an on-screen mutation just occurred and kicks off a debounced `remoteAXService`
     /// dump immediately so it overlaps with `waitUntilSettled(...)` instead of adding serial latency.
     func markScreenMutated() {
@@ -1402,7 +1407,8 @@ final class PhoneController {
         guard isPredictableTextChain else { return nil }
         try? await Task.sleep(for: .milliseconds(cmd.verb == "tap" ? 160 : 60))
         guard isReady, !Task.isCancelled, let frame = latestFrame else { return nil }
-        let fresh = await observe(frame: frame, uiTreeWaitMs: 100)
+        markScreenMutated()
+        let fresh = await observe(frame: frame, uiTreeWaitMs: Self.freshTreeWaitMs)
         return BatchPolicy.canContinue(after: cmd, next: next, before: obs, fresh: fresh) ? fresh : nil
     }
 
@@ -1437,7 +1443,9 @@ final class PhoneController {
             return ActionOutcome(ok: true, note: AppCatalog.formatListResponse(query: q, installedApps: launcher.installedApps(), limit: 25))
         }
         if cmd.verb == "set_clip", let txt = cmd.text {
-            UIPasteboard.general.string = txt
+            guard await writeClipboard(txt) != nil else {
+                return ActionOutcome(ok: false, note: "iOS blocked the clipboard; nothing was copied")
+            }
             return ActionOutcome(ok: true, note: "copied \"\(txt.prefix(40))\" to clipboard")
         }
         return await withHIDLock {
@@ -1453,11 +1461,7 @@ final class PhoneController {
     }
 
     private func executeUnlocked(_ cmd: Cmd, observation: ScreenObservation?) async -> ActionOutcome {
-        // 1. Instant URL-scheme teleports first (plus clipboard write & deterministic WhatsApp/appsearch)
-        if cmd.verb == "set_clip", let txt = cmd.text {
-            UIPasteboard.general.string = txt
-            return ActionOutcome(ok: true, note: "copied \"\(txt.prefix(40))\" to clipboard")
-        }
+        // 1. Instant URL-scheme teleports first (plus deterministic WhatsApp/appsearch)
         if cmd.verb == "whatsapp", let target = cmd.text {
             let digits = target.filter { $0.isNumber }
             let msg = cmd.word ?? ""
@@ -1516,7 +1520,9 @@ final class PhoneController {
                             let cw = Double(frame.image.width), ch = Double(frame.image.height)
                             try? await session.command(.tap(TargetPixelPoint(x: Double(compose.gridX) / 1000.0 * cw, y: Double(compose.gridY) / 1000.0 * ch)))
                             try? await Task.sleep(for: .milliseconds(250))
-                            try? await typeText(session: session, text: msg)
+                            do { try await typeText(session: session, text: msg, mustAppear: true) } catch {
+                                return ActionOutcome(ok: false, note: "opened WhatsApp chat with \"\(row.label)\", but the draft was not typed: \(error.localizedDescription)")
+                            }
                             return ActionOutcome(ok: true, note: "opened WhatsApp chat with \"\(row.label)\" and typed draft \"\(msg.prefix(40))\" (not sent yet)")
                         }
                         return ActionOutcome(ok: false, note: "opened WhatsApp chat with \"\(row.label)\", but could not find compose box to type \"\(msg.prefix(40))\" — tap the message input and call `type`")
@@ -1612,6 +1618,9 @@ final class PhoneController {
                 let sourceNote = (obs?.hasNativeUITree == true)
                     ? "no unique enabled match for \"\(label)\" in the UI tree."
                     : "could not find text label \"\(label)\" via OCR (icon-only buttons may lack OCR text)."
+                if let off = obs?.disabledTarget(label) {
+                    return "\"\(off.label)\" is on screen but disabled. Nothing was tapped. A required field is probably still empty: fill it first, then try again."
+                }
                 return "\(sourceNote) Inspect the live screenshot and use a listed #N or `\(verb) X Y` on the 0-1000 grid.\(hint)"
             }
             if let ref = cmd.ref {
@@ -1769,13 +1778,20 @@ final class PhoneController {
                     try await sendSpecialKey(session: session, name: "clear")
                     try? await Task.sleep(for: .milliseconds(60))
                 }
-                try await typeText(session: session, text: txt)
+                var doubt = ""
+                do {
+                    if try await typeText(session: session, text: txt, mustAppear: true) == .unknown {
+                        doubt = ". NOT confirmed: no readable field shows this text. Look at the screen before you say that it is done"
+                    }
+                } catch let error as TypingError {
+                    return ActionOutcome(ok: false, note: "\(error.localizedDescription)\(cmd.verb == "type_enter" ? ". Return was not pressed, so nothing was sent" : "")")
+                }
                 if cmd.verb == "type_enter" {
                     try? await Task.sleep(for: .milliseconds(120))
                     try await session.command(.keyTap(.return, modifiers: []))
-                    return ActionOutcome(ok: true, note: "typed \"\(txt.prefix(40))\" and pressed enter")
+                    return ActionOutcome(ok: true, note: "typed \"\(txt.prefix(40))\" and pressed enter\(doubt)")
                 }
-                return ActionOutcome(ok: true, note: "\(cmd.verb == "replace" ? "replaced with" : "typed") \"\(txt.prefix(40))\"")
+                return ActionOutcome(ok: true, note: "\(cmd.verb == "replace" ? "replaced with" : "typed") \"\(txt.prefix(40))\"\(doubt)")
 
             case "search":
                 guard let q = cmd.text, !q.isEmpty else { return ActionOutcome(ok: false, note: "search requires a query") }
@@ -2211,13 +2227,21 @@ final class PhoneController {
         }
     }
 
-    private func typeText(session: DeviceSession, text: String) async throws {
+    /// With `mustAppear`, it throws when the text is not in the field, so the caller does not press Return on an empty field.
+    /// Returns the result of the check after a paste, or nil for real key presses, which it does not check.
+    @discardableResult
+    private func typeText(session: DeviceSession, text: String, mustAppear: Bool = false) async throws -> TypedTextCheck.Result? {
         let normalized = TypingLayout.plain(text)
         let layout = TypingLayout.current
 
+        // iOS uses the English keys in a password field, and some password fields refuse a paste.
+        let password = cachedObservation?.obs.elements.contains { $0.role == "secure_text_field" } ?? false
+        let ambiguous = layout.id == TypingLayout.defaultID && !password
+            && TypingLayout.keysAreAmbiguous(inputModes: UITextInputMode.activeInputModes.compactMap(\.primaryLanguage))
+
         // 1. Native HID hardware-layout typing (works across all 115 CLDR layouts including Arabic,
         // with modifier-first sequencing and zero clipboard/paste banners).
-        if layout.id != TypingLayout.screen.id,
+        if !ambiguous, layout.id != TypingLayout.screen.id,
            phonedive_fast_input_available(),
            let chunks = layout.chunkedStrokes(for: normalized, maxChunkStrokes: 128) {
             for (idx, chunk) in chunks.enumerated() {
@@ -2233,7 +2257,7 @@ final class PhoneController {
                 if idx + 1 < chunks.count {
                     try? await Task.sleep(for: .milliseconds(24))
                 } else {
-                    return
+                    return nil
                 }
             }
         }
@@ -2243,9 +2267,9 @@ final class PhoneController {
         let isPureASCII = normalized.unicodeScalars.allSatisfy {
             $0.isASCII && ($0.value >= 32 && $0.value <= 126 || $0.value == 10 || $0.value == 9)
         }
-        if isPureASCII && layout.id == TypingLayout.defaultID {
+        if isPureASCII && !ambiguous && layout.id == TypingLayout.defaultID {
             if phonedive_fast_input_available(), await NativeFastInput.typeASCII(normalized, interKeyMs: 8) {
-                return
+                return nil
             }
             for ch in normalized {
                 try Task.checkCancellation()
@@ -2261,50 +2285,92 @@ final class PhoneController {
                 }
                 try await Task.sleep(for: .milliseconds(10))
             }
+            return nil
         } else {
-            // 3. Emoji / other-script fallback: snapshot user's clipboard, paste via Cmd+V, and restore asynchronously.
-            let previousClipboard = UIPasteboard.general.string
-            let beforeSample = currentViewportSample()
-            UIPasteboard.general.string = normalized
+            // 3. Text that the keys cannot type for certain (Arabic, emoji, a phone with two keyboard languages): paste it with Cmd+V.
+            let before = cachedObservation?.obs
+            guard let clipboard = await writeClipboard(normalized) else { throw TypingError.clipboardBlocked }
             try? await Task.sleep(for: .milliseconds(55))
             try await session.command(.keyTap(.character("v"), modifiers: [.command]))
-            // Fast visual check: only run full Vision OCR for iOS's "Allow Paste" alert if the screen actually dimmed/changed.
-            try? await Task.sleep(for: .milliseconds(150))
-            let afterSample = currentViewportSample()
-            let mightHavePasteAlert: Bool = {
-                guard let b = beforeSample, let a = afterSample else { return true }
-                let diff = ViewportDiff.between(b, a)
-                return diff.meanL1 > 0.035 || diff.activeTileFraction > 0.12
-            }()
-            if mightHavePasteAlert,
-               let obs = await observe(includeImage: false, annotateSoM: false),
-               obs.elements.contains(where: {
-                   let t = $0.label.lowercased()
-                   return t.contains("would like to paste") || t.contains("يريد اللصق") || t.contains("اللصق من")
-               }),
-               let allowBtn = obs.elements.first(where: {
-                   let t = $0.label.trimmingCharacters(in: .whitespaces).lowercased()
-                   return ["allow paste", "allow", "السماح باللصق", "سماح"].contains(t)
-               }),
-               let frame = latestFrame {
-                let w = Double(frame.image.width)
-                let h = Double(frame.image.height)
-                try await session.command(.tap(TargetPixelPoint(
-                    x: Double(allowBtn.gridX.clamped(to: 5...995)) / 1000.0 * w,
-                    y: Double(allowBtn.gridY.clamped(to: 45...975)) / 1000.0 * h
-                )))
-                try? await Task.sleep(for: .milliseconds(140))
-            }
-            if let previousClipboard, previousClipboard != normalized {
-                let pasted = normalized
-                Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(650))
-                    if UIPasteboard.general.string == pasted {
-                        UIPasteboard.general.string = previousClipboard
+            let state = try await finishPaste(normalized, before: before, session: session)
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(650))
+                switch clipboard {
+                case .native:
+                    phonedive_clip_restore()
+                case .app(let previous):
+                    if let previous, previous != normalized, UIPasteboard.general.string == normalized {
+                        UIPasteboard.general.string = previous
                     }
                 }
             }
+            if mustAppear && state == .missing { throw TypingError.notVisible }
+            return state
         }
+    }
+
+    /// For `read_screen`. A new message can arrive without an action, so an earlier UI tree is never good enough here.
+    func readFreshScreen() async -> ScreenObservation? {
+        markScreenMutated()
+        return await freshObservation()
+    }
+
+    private func freshObservation() async -> ScreenObservation? {
+        guard let frame = latestFrame else { return nil }
+        cachedObservation = nil
+        return await observe(frame: frame, uiTreeWaitMs: Self.freshTreeWaitMs)
+    }
+
+    /// After Cmd+V: answers the "Allow Paste" question of iOS and waits until the text is in the field.
+    /// Its default button is "Don't Allow Paste", so Return must wait for this.
+    private func finishPaste(_ text: String, before: ScreenObservation?, session: DeviceSession) async throws -> TypedTextCheck.Result {
+        var state = TypedTextCheck.Result.unknown
+        for _ in 0..<4 {
+            try Task.checkCancellation()
+            markScreenMutated()
+            guard let obs = await freshObservation() else { continue }
+            state = TypedTextCheck.checkPaste(text, before: before, after: obs)
+            if let allow = TypedTextCheck.pasteQuestion(in: obs), let frame = latestFrame {
+                try await session.command(.tap(mapNormalizedPoint(nx: Double(allow.gridX) / 1000, ny: Double(allow.gridY) / 1000, frame: frame)))
+                DiagnosticsLog.shared.write("typing: allowed the paste question")
+                try await Task.sleep(for: .milliseconds(400))
+                continue
+            }
+            if state == .visible { break }
+        }
+        DiagnosticsLog.shared.write("typing: paste, \(state)")
+        return state
+    }
+
+    private enum ClipboardWrite {
+        case native
+        case app(previous: String?)
+    }
+
+    private enum TypingError: LocalizedError {
+        case clipboardBlocked
+        case notVisible
+
+        var errorDescription: String? {
+            switch self {
+            case .clipboardBlocked: "Nothing was typed: this keyboard layout does not have these letters, and iOS blocked the clipboard"
+            case .notVisible: "The text is NOT in the field. Look at the screen, tap the field and try again"
+            }
+        }
+    }
+
+    /// Returns nil when the text did not reach the clipboard.
+    /// iOS ignores a `UIPasteboard` write from a background app without an error, and PhoneDive is in the
+    /// background while it controls another app. The native service does not have this limit.
+    private func writeClipboard(_ text: String) async -> ClipboardWrite? {
+        if phonedive_clip_available(), await NativeFastInput.setClipboard(text) { return .native }
+        let board = UIPasteboard.general
+        let previous = board.string
+        let count = board.changeCount
+        board.string = text
+        let written = board.changeCount != count
+        DiagnosticsLog.shared.write("clipboard: native write unavailable, app write \(written ? "ok" : "blocked") (state \(UIApplication.shared.applicationState.rawValue))")
+        return written ? .app(previous: previous) : nil
     }
 
     private func sendSpecialKey(session: DeviceSession, name: String) async throws {
@@ -2651,6 +2717,10 @@ private enum NativeFastInput {
                 return phonedive_type_layout(base, buf.count, interKeyMs, cCallback)
             }
         }
+    }
+
+    static func setClipboard(_ text: String) async -> Bool {
+        await runCancellable { text.withCString { phonedive_clip_set($0, cCallback) } }
     }
 
     static func performShortcut(_ kind: UInt8) async -> Bool {

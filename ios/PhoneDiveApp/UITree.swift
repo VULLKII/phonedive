@@ -132,6 +132,12 @@ public struct ScreenObservation: Sendable {
         return pool.count == 1 ? pool.first : nil
     }
 
+    /// The control with this label when each control with this label is disabled.
+    func disabledTarget(_ label: String) -> ScreenElement? {
+        let matches = elements.filter { $0.isInteractive && $0.matches(label) }
+        return matches.allSatisfy { !$0.enabled } ? matches.first : nil
+    }
+
     func target(_ cmd: Cmd) -> ScreenElement? {
         if let id = cmd.ref {
             guard let el = element(id), el.enabled,
@@ -655,6 +661,12 @@ enum BatchPolicy {
         // 3. Tap editable field -> immediately type/replace/type_enter into it.
         if prev.verb == "tap", ["type", "replace", "type_enter"].contains(next.verb) {
             let tapped = before.target(prev)
+            // Models often tap a field by its coordinates. The focused field under the finger proves the tap.
+            let focusedUnderFinger = prev.nums.count == 2 && fresh.elements.contains {
+                $0.editable && $0.focused
+                    && $0.box.insetBy(dx: -0.02, dy: -0.02).contains(CGPoint(x: Double(prev.nums[0]) / 1000, y: Double(prev.nums[1]) / 1000))
+            }
+            if focusedUnderFinger && next.ref == nil && next.word == nil { return true }
             let isFieldTap = tapped?.editable == true
                 || tapped?.role == "search_field"
                 || tapped?.role == "text_field"
@@ -713,6 +725,61 @@ enum ActionOutcomeVerifier {
             }
         }
         return .unverified("no visible or state change after \(cmd.verb)")
+    }
+}
+
+/// Checks that typed text is on the screen. The keyboard and the clipboard accept text even when no field gets it.
+enum TypedTextCheck {
+    enum Result: Equatable {
+        case visible
+        case missing
+        /// The screen cannot prove it: no UI tree, no field, or a password.
+        case unknown
+    }
+
+    // Fields can change the case, the spaces and the punctuation, for example in a phone number.
+    private static func plain(_ s: String) -> String { Words.norm(s).filter { $0.isLetter || $0.isNumber } }
+
+    static func check(_ text: String, in screen: ScreenObservation?) -> Result {
+        guard let screen, screen.hasNativeUITree else { return .unknown }
+        let fields = screen.elements.filter(\.editable)
+        guard !fields.isEmpty, !fields.contains(where: { $0.role == "secure_text_field" }) else { return .unknown }
+        let wanted = plain(text)
+        guard !wanted.isEmpty else { return .unknown }
+        // A chat can show the same text in an old message, so only the fields count.
+        if fields.contains(where: { plain($0.label + $0.value).contains(wanted.prefix(12)) }) { return .visible }
+        // Some web editors show their text beside the field and not in it.
+        let elsewhere = screen.elements.contains { !$0.editable && plain($0.label + $0.value).contains(wanted) }
+        return elsewhere && fields.allSatisfy(\.value.isEmpty) && !screen.elements.contains { $0.role == "text_field" && $0.focused } ? .unknown : .missing
+    }
+
+    /// The "Allow Paste" button of the iOS paste question.
+    static func pasteQuestion(in screen: ScreenObservation) -> ScreenElement? {
+        screen.elements.first {
+            ["allow paste", "السماح باللصق"].contains($0.label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        }
+    }
+
+    /// `check` for a paste. Return presses "Don't Allow Paste" while the question is open, so an open question is `missing`.
+    /// In other languages the question is not recognized, but it hides the field that had the focus.
+    static func checkPaste(_ text: String, before: ScreenObservation?, after: ScreenObservation) -> Result {
+        if pasteQuestion(in: after) != nil { return .missing }
+        let result = check(text, in: after)
+        let hadFocus = before?.elements.contains { $0.editable && $0.focused } ?? false
+        if result == .unknown, hadFocus, after.hasNativeUITree, !after.elements.contains(where: \.editable) { return .missing }
+        return result
+    }
+
+    /// A warning for the model, or nil when the text is visible or the screen cannot prove that it is missing.
+    static func warning(for cmd: Cmd, after: ScreenObservation?) -> String? {
+        guard let text = cmd.text else { return nil }
+        let result = check(text, in: after)
+        if cmd.verb == "type_enter", result == .visible {
+            return "verify: the text is still in the field after Return. If this is a message, it was NOT sent: tap the Send button."
+        }
+        guard ["type", "replace"].contains(cmd.verb), result == .missing else { return nil }
+        return "verify: \"\(text.prefix(40))\" is NOT visible in any field. It was probably not entered. "
+            + "Look at the field, tap it and type again. Do not say that the task is done."
     }
 }
 
@@ -837,10 +904,14 @@ final class NativeUITreeClient {
             }
         }
         _ = requestRefresh(force: forceRequest)
+        var polls = 0
         let deadline = ContinuousClock.now.advanced(by: .milliseconds(max(0, maxWaitMs)))
         while ContinuousClock.now < deadline {
             if Task.isCancelled { return nil }
             try? await Task.sleep(for: .milliseconds(35))
+            // The worker drops a request that comes too soon after another one, so ask again. It limits the rate itself.
+            polls += 1
+            if polls % 5 == 0 { _ = requestRefresh(force: false) }
             let arrived = latestArrivedMs
             if arrived > 0 && (minArrivedMs == 0 || arrived >= minArrivedMs) {
                 if let snap = latestSnapshot() {

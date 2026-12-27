@@ -190,13 +190,19 @@ final class PhoneDiveAgent {
         }
     }
 
+    private(set) var bootDeferred = false
+
     func boot() async {
         DiagnosticsLog.shared.start()
         #if DEBUG
         if debugBridge == nil { debugBridge = DebugBridge(agent: self) }
         #endif
         controller.installOpenPromptHandler()
-        guard !startingInPlace && !sessionActive && UIApplication.shared.applicationState != .background else { return }
+        guard !startingInPlace && !sessionActive else { return }
+        // iOS can launch the app in the background. Finish the start when the app comes to the front,
+        // or the app shows "Set up" for an iPhone that is already paired.
+        bootDeferred = UIApplication.shared.applicationState == .background
+        guard !bootDeferred else { return }
         // Clear any orphaned Live Activities left over from an earlier termination.
         let box = liveActivityBox
         await box.clearAll()

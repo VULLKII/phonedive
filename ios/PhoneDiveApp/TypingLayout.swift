@@ -38,6 +38,12 @@ public struct TypingLayout: Decodable, Identifiable, Sendable, Equatable {
         selected(UserDefaults.standard.string(forKey: preference) ?? defaultID)
     }
 
+    /// iOS reads the same physical key in the active keyboard language, and it remembers a language for each chat.
+    /// With a second keyboard such as Arabic, the keys of "hello" can become "اثممخ", so the caller pastes instead.
+    static func keysAreAmbiguous(inputModes: [String]) -> Bool {
+        inputModes.contains { $0 != "emoji" && $0 != "dictation" && !$0.hasPrefix("en") }
+    }
+
     /// Normalizes smart punctuation models frequently emit (`’`, `“`, `—`, `…`, NBSP)
     /// into plain keyboard equivalents before layout stroke lookup.
     public static func plain(_ text: String) -> String {

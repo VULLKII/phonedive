@@ -771,11 +771,9 @@ final class OpenAIRealtimeClient: LiveSessionClient {
             let resultText: String
             switch item.name {
             case "read_screen":
+                let obs = await GeminiLiveClient.withTimeout(6, nil, { await self.controller.readFreshScreen() })
                 if let frame = controller.latestFrame {
                     let hash = ViewportSample.from(frame.image)?.visualHash
-                    let obs = await GeminiLiveClient.withTimeout(6, nil, {
-                        await self.controller.observe(frame: frame, includeImage: false, annotateSoM: false)
-                    })
                     _ = await pushScreenNow(cgImage: frame.image, visualHash: hash, observation: obs)
                     if let obs {
                         screenSeq += 1
@@ -914,11 +912,15 @@ final class OpenAIRealtimeClient: LiveSessionClient {
                 || cmd.verb == "scroll_until" || cmd.verb == "hide_keyboard"
                 || ["tap", "double", "long", "type", "replace", "type_enter"].contains(cmd.verb)
         }
+        // A target given by number or name needs the real element list. Coordinates do not.
+        let namesTarget = parsedCmds.contains {
+            $0.ref != nil || (["tap", "double", "long"].contains($0.verb) && $0.nums.isEmpty) || (["type", "replace", "type_enter"].contains($0.verb) && $0.word != nil)
+        }
         let beforeObs: ScreenObservation?
         if let cached = lastSettledObservation, beforeHash != 0, cached.hash == beforeHash {
             beforeObs = cached.obs
         } else if needsBeforeObs, let frame = beforeFrame {
-            beforeObs = await controller.observe(frame: frame, includeImage: false, annotateSoM: false)
+            beforeObs = await controller.observe(frame: frame, includeImage: false, annotateSoM: false, uiTreeWaitMs: namesTarget ? PhoneController.freshTreeWaitMs : 120)
         } else {
             beforeObs = nil
         }
@@ -1000,7 +1002,7 @@ final class OpenAIRealtimeClient: LiveSessionClient {
 
         let tOcr0 = CFAbsoluteTimeGetCurrent()
         var afterObs: ScreenObservation? = if let frame = finalFrame {
-            await controller.observe(frame: frame, includeImage: false, annotateSoM: false)
+            await controller.observe(frame: frame, includeImage: false, annotateSoM: false, uiTreeWaitMs: PhoneController.freshTreeWaitMs)
         } else { nil }
         if parsedCmds.count == 1, let singleCmd = parsedCmds.first, singleCmd.verb == "tap",
            !didChange, !interrupted(), SafetyGuard.risk(for: singleCmd, observation: beforeObs) == nil {
@@ -1019,6 +1021,10 @@ final class OpenAIRealtimeClient: LiveSessionClient {
             case .verified:
                 break
             }
+        }
+        if let last = parsedCmds.last, logs.last?.hasPrefix(last.raw) == true,
+           let warning = TypedTextCheck.warning(for: last, after: afterObs) {
+            logs.append(warning)
         }
         let ocrMs = Int(round((CFAbsoluteTimeGetCurrent() - tOcr0) * 1000.0))
 

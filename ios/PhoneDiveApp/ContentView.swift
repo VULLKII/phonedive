@@ -123,6 +123,7 @@ struct ContentView: View {
             else if agent.controller.lastFault != nil { agent.checkedDevice = nil }
         }
         .onChange(of: scenePhase) { _, phase in
+            if phase != .background && agent.bootDeferred { Task { await agent.boot() } }
             if phase == .active {
                 refreshMicState()
                 Task { await agent.resumePhoneControl() }

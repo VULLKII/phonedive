@@ -850,12 +850,11 @@ final class GeminiLiveClient: LiveSessionClient {
                 let resultText: String
                 switch name {
                 case "read_screen":
+                    let tOcr = CFAbsoluteTimeGetCurrent()
+                    let obs = await Self.withTimeout(6, nil, { await self.controller.readFreshScreen() })
+                    // The UI tree takes about 1 s, so the newest frame matches it best.
                     if let frame = controller.latestFrame {
                         let hash = ViewportSample.from(frame.image)?.visualHash
-                        let tOcr = CFAbsoluteTimeGetCurrent()
-                        let obs = await Self.withTimeout(6, nil, {
-                            await self.controller.observe(frame: frame, includeImage: false, annotateSoM: false)
-                        })
                         let ocrMs = Int(round((CFAbsoluteTimeGetCurrent() - tOcr) * 1000.0))
                         let push = await pushScreenNow(cgImage: frame.image, visualHash: hash, observation: obs)
                         if let obs {
@@ -1002,11 +1001,15 @@ final class GeminiLiveClient: LiveSessionClient {
                 || cmd.verb == "scroll_until" || cmd.verb == "hide_keyboard"
                 || ["tap", "double", "long", "type", "replace", "type_enter"].contains(cmd.verb)
         }
+        // A target given by number or name needs the real element list. Coordinates do not.
+        let namesTarget = parsedCmds.contains {
+            $0.ref != nil || (["tap", "double", "long"].contains($0.verb) && $0.nums.isEmpty) || (["type", "replace", "type_enter"].contains($0.verb) && $0.word != nil)
+        }
         let beforeObs: ScreenObservation?
         if let cached = lastSettledObservation, beforeHash != 0, cached.hash == beforeHash {
             beforeObs = cached.obs
         } else if needsBeforeObs, let frame = beforeFrame {
-            beforeObs = await controller.observe(frame: frame, includeImage: false, annotateSoM: false)
+            beforeObs = await controller.observe(frame: frame, includeImage: false, annotateSoM: false, uiTreeWaitMs: namesTarget ? PhoneController.freshTreeWaitMs : 120)
         } else {
             beforeObs = nil
         }
@@ -1095,7 +1098,7 @@ final class GeminiLiveClient: LiveSessionClient {
         let tOcr0 = CFAbsoluteTimeGetCurrent()
         var afterObs: ScreenObservation?
         if let frame = finalFrame {
-            afterObs = await controller.observe(frame: frame, includeImage: false, annotateSoM: false)
+            afterObs = await controller.observe(frame: frame, includeImage: false, annotateSoM: false, uiTreeWaitMs: PhoneController.freshTreeWaitMs)
         } else {
             afterObs = nil
         }
@@ -1117,6 +1120,10 @@ final class GeminiLiveClient: LiveSessionClient {
             case .verified:
                 break
             }
+        }
+        if let last = parsedCmds.last, logs.last?.hasPrefix(last.raw) == true,
+           let warning = TypedTextCheck.warning(for: last, after: afterObs) {
+            logs.append(warning)
         }
         let ocrMs = Int(round((CFAbsoluteTimeGetCurrent() - tOcr0) * 1000.0))
 
