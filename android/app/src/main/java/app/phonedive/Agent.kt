@@ -114,7 +114,7 @@ class Agent(private val svc: AgentService) {
                 onState = onStateCb,
                 onAgentTranscript = onAgentCb,
                 onError = onErrCb,
-                onSessionEnded = { main.post { if (svc.sessionOn) svc.endSession("skydive ended") } },
+                onSessionEnded = { notice -> main.post { if (svc.sessionOn) svc.endSession("skydive ended", notice) } },
             ).also { it.start() }
             return true
         }

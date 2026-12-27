@@ -169,7 +169,7 @@ class Overlay(private val svc: AgentService) {
             wm.addView(notice, lp)
             endPill = notice
             notice.postDelayed({ if (endPill === notice) dismissEndPill() }, durationMs)
-        }
+        }.onFailure { L.w(AgentService.TAG, "end message not shown: ${it.message}") }
     }
 
     private fun dismissEndPill() {

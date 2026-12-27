@@ -95,7 +95,7 @@ class Prefs(context: Context) {
     // ---- App UI Language ----
     // "en" (English, default) | "ar" (Arabic)
     var appLanguage: String
-        get() = Strings.normalize(sp.getString("app_language", Strings.LANG_EN))
+        get() = Strings.normalize(sp.getString("app_language", null) ?: Strings.deviceDefault())
         set(v) = put("app_language", Strings.normalize(v))
 
     // ---- Speaking & Voice UX ----
@@ -106,9 +106,9 @@ class Prefs(context: Context) {
     var followUpSeconds: Int get() = int("follow_up_sec", 20); set(v) = put("follow_up_sec", v.coerceIn(0, 60))
     var volumePtt: Boolean get() = bool("volume_ptt", true); set(v) = put("volume_ptt", v)
     var languages: String get() = str("languages", "en-US,ar-JO"); set(v) = put("languages", v)
-    /** Strict spoken/audio-input & reply language mode: "en" (default), "auto", or any preset/custom BCP-47 code. */
+    /** Strict spoken/audio-input & reply language mode: "en" (default, "auto" on an Arabic phone), or any preset/custom BCP-47 code. */
     var languageMode: String
-        get() = VoiceLanguages.normalize(sp.getString("language_mode", VoiceLanguages.DEFAULT_CODE))
+        get() = VoiceLanguages.normalize(sp.getString("language_mode", null) ?: if (Strings.deviceDefault() == Strings.LANG_AR) "auto" else null)
         set(v) = put("language_mode", VoiceLanguages.normalize(v))
     val language get() = languageList.first()
     val languageList get() = languages.split(',').map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { listOf("en-US", "ar-JO") }
@@ -141,15 +141,16 @@ class Prefs(context: Context) {
     var teleportEnabled: Boolean get() = bool("teleport", true); set(v) = put("teleport", v)
     var macroReplayEnabled: Boolean get() = bool("macro_replay", true); set(v) = put("macro_replay", v)
     var fastScreenCapture: Boolean get() = bool("fast_screen_capture", false); set(v) = put("fast_screen_capture", v)
+    /** Ends a Skydive session after 2 minutes with no use. */
+    var quietAutoEnd: Boolean get() = bool("quiet_auto_end", true); set(v) = put("quiet_auto_end", v)
     /** When true, skip all Yes/No confirmation dialogs and execute user commands directly. */
     var yoloMode: Boolean get() = bool("yolo_mode", false); set(v) = put("yolo_mode", v)
 
     /** Wall-clock time until which a session auto-resumes after vivo pauses Accessibility in Settings. */
     var resumeUntil: Long get() = long("resume_until", 0L); set(v) = put("resume_until", v)
     var verifiedTapMs: Long get() = sp.getLong("verified_tap_ms", -1L); set(v) = put("verified_tap_ms", v)
-    var tapSkipped: Boolean
-        get() = bool("tap_skipped", false)
-        set(v) = put("tap_skipped", v)
+    /** The step of the restricted-settings guide: 0 tap the grey switch, 1 allow in App info, 2 turn on the switch. */
+    var restrictedStage: Int get() = sp.getInt("restricted_stage", 0); set(v) { sp.edit().putInt("restricted_stage", v).apply() }
     var tapChecked: Boolean get() = bool("tap_checked", false); set(v) = put("tap_checked", v)
     var finishedPractice: Boolean get() = bool("finished_practice", false); set(v) = put("finished_practice", v)
     var screenshotConsent: Boolean get() = bool("screenshot_consent", false); set(v) = put("screenshot_consent", v)

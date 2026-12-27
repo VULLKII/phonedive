@@ -116,6 +116,8 @@ class AgentService : AccessibilityService(), Voice.Listener {
         TileService.requestListeningState(this, ComponentName(this, StartTile::class.java))
         L.i(TAG, "PhoneDive 10x service connected")
         // The setup sent the user to the Accessibility settings. Bring PhoneDive back for the next step.
+        // The switch works, so a later visit to the setup needs only the last step of the guide.
+        prefs.restrictedStage = 2
         val sentAt = prefs.accessSetupAt
         if (sentAt != 0L) {
             prefs.accessSetupAt = 0L
@@ -418,7 +420,7 @@ class AgentService : AccessibilityService(), Voice.Listener {
         )
     }
 
-    fun endSession(reason: String = "unknown") {
+    fun endSession(reason: String = "unknown", notice: String? = null) {
         if (reason != "service destroyed") prefs.resumeUntil = 0
         if (!sessionOn) return
         sessionOn = false
@@ -436,7 +438,9 @@ class AgentService : AccessibilityService(), Voice.Listener {
         wake.stop()
         voice.stop()
         val showPill = reason == "screen locked" || reason.contains("timed out", ignoreCase = true)
-        if (showPill) {
+        if (notice != null) {
+            overlay.showEndPill(notice, 7_000L)
+        } else if (showPill) {
             overlay.showEndPill(reason)
         } else {
             overlay.hide()
@@ -513,7 +517,7 @@ class AgentService : AccessibilityService(), Voice.Listener {
             when (intent.getStringExtra("session")) {
                 "start" -> startSession(listenNow = false)
                 "listen" -> startSession(listenNow = true)
-                "end" -> endSession("debug")
+                "end" -> endSession("debug", intent.getStringExtra("notice"))
             }
             if (intent.getBooleanExtra("dump", false)) scope.launch {
                 val t0 = SystemClock.uptimeMillis()

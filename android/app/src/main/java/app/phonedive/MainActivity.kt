@@ -15,6 +15,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.Icon
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
@@ -74,7 +75,8 @@ class MainActivity : Activity() {
     private lateinit var cockpitMain: LinearLayout
     private var showKeyEntry = false
     private var pendingRequest: String? = null
-    private var showRestrictedHelp = false
+    private var showMoreAi = false
+    private var checkingKey = false
     private lateinit var faultCardBox: LinearLayout
     private lateinit var pageScroll: ScrollView
     private val settingsBackCallback = OnBackInvokedCallback { setSettingsVisible(false) }
@@ -431,6 +433,8 @@ class MainActivity : Activity() {
             AgentService.instance?.applySettings()
         })
         voiceCard.addView(mutedText(getString(R.string.hint_native_aec)), lp(bottom = 8))
+        voiceCard.addView(switchRow(getString(R.string.switch_quiet_auto_end), prefs.quietAutoEnd) { prefs.quietAutoEnd = it })
+        voiceCard.addView(mutedText(getString(R.string.hint_quiet_auto_end)), lp(bottom = 8))
         voiceCard.addView(switchRow(getString(R.string.switch_yolo_mode), prefs.yoloMode) {
             prefs.yoloMode = it
             AgentService.instance?.applySettings()
@@ -646,6 +650,16 @@ class MainActivity : Activity() {
         if (svc.sessionOn) svc.agent.handle(text)
     }
 
+    /** Asks for the whole screen only. With one shared app, PhoneDive would see nothing in other apps. */
+    private fun wholeScreenRequest(mgr: android.media.projection.MediaProjectionManager): Intent =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            mgr.createScreenCaptureIntent(
+                android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay(),
+            )
+        } else {
+            mgr.createScreenCaptureIntent()
+        }
+
     private fun launchSessionWithOptionalProjection(svc: AgentService, wantVoice: Boolean) {
         val wantProjection = ((prefs.provider == "skydive" && prefs.skydiveSignedIn) || prefs.fastScreenCapture) &&
             !svc.projectionStream.isActive && svc.pendingProjectionIntent == null
@@ -655,7 +669,7 @@ class MainActivity : Activity() {
             pendingRequest = null
             if (!shareRequest.begin(prefs.provider, wantVoice, request)) return
             if (mgr == null || runCatching {
-                    startActivityForResult(mgr.createScreenCaptureIntent(), REQ_MEDIA_PROJECTION)
+                    startActivityForResult(wholeScreenRequest(mgr), REQ_MEDIA_PROJECTION)
                 }.isFailure) {
                 shareRequest.finish(prefs.provider, false, false)
                 Toast.makeText(this, R.string.share_failed, Toast.LENGTH_LONG).show()
@@ -841,12 +855,13 @@ class MainActivity : Activity() {
         ACCESS(R.string.setup_step_access),
     }
 
-    /** The required steps in order, easiest first. Type Only mode needs no microphone. */
+    /** The user asked for the tap test in the settings. It is not a required step. */
     private var repeatTap = false
 
+    /** The required steps in order. Type Only mode needs no microphone. */
     private fun setupSteps(access: Boolean, mic: Boolean): List<Pair<SetupStep, Boolean>> = buildList {
         add(SetupStep.ACCESS to access)
-        add(SetupStep.TEST to (!repeatTap && (prefs.tapChecked || prefs.tapSkipped)))
+        if (repeatTap) add(SetupStep.TEST to false)
         add(SetupStep.AI to prefs.hasActiveCredentials)
         if (prefs.micMode != "type") add(SetupStep.MIC to mic)
     }
@@ -964,7 +979,7 @@ class MainActivity : Activity() {
                     }
                 }
                 addView(run, lp(top = 8))
-                addView(setupLink(getString(R.string.btn_not_now)) { repeatTap = false; prefs.tapSkipped = true; refresh() })
+                addView(setupLink(getString(R.string.btn_not_now)) { repeatTap = false; refresh() })
             }
             SetupStep.MIC -> {
                 addView(setupDetail(getString(if (micBlocked) R.string.setup_mic_blocked_desc else R.string.setup_mic_desc)), lp(bottom = 10))
@@ -978,51 +993,128 @@ class MainActivity : Activity() {
             }
             SetupStep.AI -> {
                 addView(setupDetail(getString(R.string.setup_ai_desc)), lp(bottom = 10))
-                addView(pillButton(getString(R.string.btn_signin_chatgpt), 0xFF10A37F.toInt()) {
-                    scope.launch {
-                        Toast.makeText(this@MainActivity, getString(R.string.toast_opening_chatgpt), Toast.LENGTH_SHORT).show()
-                        runCatching { chatGptAuth.signIn(this@MainActivity) }
-                            .onSuccess { prefs.provider = "chatgpt"; refresh() }
-                            .onFailure { Toast.makeText(this@MainActivity, it.message, Toast.LENGTH_LONG).show() }
-                    }
-                })
+                addView(aiChoice("skydive", "ChatGPT", getString(R.string.setup_ai_chatgpt_about)) {
+                    signInForSetup(R.string.skydive_opening, "skydive") { skydiveAuth.signIn(this@MainActivity) }
+                }, lp(bottom = 8))
+                addView(aiChoice("gemini_live", "Google Gemini", getString(R.string.setup_ai_gemini_about), getString(R.string.setup_ai_free)) {
+                    showKeyEntry = !showKeyEntry
+                    refresh()
+                }, lp(bottom = 8))
                 if (showKeyEntry) {
-                    val keyField = cleanInput(getString(R.string.hint_paste_gemini_key), "", secret = true)
-                    addView(keySaveRow(keyField, getString(R.string.btn_save)) {
-                        keyField.text.toString().trim().takeIf { it.isNotEmpty() }?.let {
-                            prefs.geminiKey = it
-                            if (!prefs.hasActiveCredentials) prefs.provider = "gemini_live"
-                            refresh()
-                        }
-                    }, lp(top = 10))
                     addView(setupLink(getString(R.string.link_get_free_gemini_key)) {
                         startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey")))
-                    }, lp(top = 6))
+                    })
+                    val keyField = cleanInput(getString(R.string.hint_paste_gemini_key), "", secret = true)
+                    addView(keySaveRow(keyField, getString(R.string.btn_save)) {
+                        keyField.text.toString().trim().takeIf { it.isNotEmpty() }?.let { saveSetupKey(it) }
+                    }, lp(top = 4, bottom = 8))
+                }
+                if (showMoreAi) {
+                    addView(aiChoice("chatgpt", getString(R.string.setup_ai_single), getString(R.string.setup_ai_single_about)) {
+                        signInForSetup(R.string.toast_opening_chatgpt, "chatgpt") { chatGptAuth.signIn(this@MainActivity) }
+                    })
                 } else {
-                    addView(setupLink(getString(R.string.link_use_skydive)) {
-                        scope.launch {
-                            Toast.makeText(this@MainActivity, getString(R.string.skydive_opening), Toast.LENGTH_SHORT).show()
-                            runCatching { skydiveAuth.signIn(this@MainActivity) }
-                                .onSuccess { prefs.provider = "skydive"; refresh() }
-                                .onFailure { Toast.makeText(this@MainActivity, it.message, Toast.LENGTH_LONG).show() }
-                        }
-                    }, lp(top = 6))
-                    addView(setupLink(getString(R.string.link_use_free_gemini_key)) { showKeyEntry = true; refresh() }, lp(top = 4))
+                    addView(setupLink(getString(R.string.setup_ai_more)) { showMoreAi = true; refresh() })
                 }
             }
-            SetupStep.ACCESS -> {
-                val guide = AccessGuide.current()
-                val descRes = if (guide.isSamsung) R.string.setup_access_desc_samsung else R.string.setup_access_desc
-                addView(setupDetail(getString(descRes)), lp(bottom = 10))
+            SetupStep.ACCESS -> if (RestrictedSettings.mayBlock(this@MainActivity)) addRestrictedSteps() else {
+                addView(setupDetail(getString(R.string.setup_access_desc) + samsungHint()), lp(bottom = 10))
                 addView(pillButton(getString(R.string.btn_open_accessibility), accentBlue) { openAccessibilitySettings() })
-                if (showRestrictedHelp) {
-                    addView(setupDetail(getString(R.string.setup_restricted_desc)), lp(top = 10, bottom = 8))
-                    addView(setupLink(getString(R.string.link_open_app_info)) { openAppInfo() })
-                } else {
-                    addView(setupLink(getString(R.string.link_switch_grey)) { showRestrictedHelp = true; refresh() }, lp(top = 6))
-                }
             }
         }
+    }
+
+    /** A wrong key would show only later, as a failed first session. */
+    private fun saveSetupKey(key: String) {
+        if (checkingKey) return
+        checkingKey = true
+        scope.launch {
+            val refused = Http.geminiRefuses(key)
+            checkingKey = false
+            if (refused) {
+                Toast.makeText(this@MainActivity, R.string.setup_key_refused, Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            prefs.geminiKey = key
+            if (!prefs.hasActiveCredentials) prefs.provider = "gemini_live"
+            refresh()
+        }
+    }
+
+    private fun signInForSetup(openingRes: Int, provider: String, signIn: suspend () -> Unit) {
+        scope.launch {
+            Toast.makeText(this@MainActivity, getString(openingRes), Toast.LENGTH_SHORT).show()
+            runCatching { signIn() }
+                .onSuccess { prefs.provider = provider; refresh() }
+                .onFailure { Toast.makeText(this@MainActivity, it.message, Toast.LENGTH_LONG).show() }
+        }
+    }
+
+    /** One AI to pick. The whole row is the button. */
+    private fun aiChoice(provider: String, name: String, about: String, badge: String? = null, onClick: () -> Unit) =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14f), dp(13f), dp(14f), dp(13f))
+            background = rounded(Color.WHITE, 16f, strokeSubtle)
+            addView(iconView(Assistants.provider(provider).icon, accentBlue), LinearLayout.LayoutParams(dp(24f), dp(24f)).apply { marginEnd = dp(12f) })
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(LinearLayout(this@MainActivity).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(TextView(this@MainActivity).apply {
+                        text = name; textSize = 15f; setTextColor(textPrimary); setTypeface(typeface, Typeface.BOLD)
+                    })
+                    if (badge != null) addView(TextView(this@MainActivity).apply {
+                        text = badge; textSize = 11f; setTextColor(accentGreen); setTypeface(typeface, Typeface.BOLD)
+                        setPadding(dp(8f), dp(2f), dp(8f), dp(2f))
+                        background = rounded((accentGreen and 0xFFFFFF) or 0x24000000, 999f)
+                    }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8f) })
+                })
+                addView(TextView(this@MainActivity).apply { text = about; textSize = 12.5f; setTextColor(textMuted) }, lp(top = 2))
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onClick() }
+        }
+
+    private fun samsungHint() =
+        if (AccessGuide.current().isSamsung) "\n\n" + getString(R.string.setup_samsung_hint) else ""
+
+    /**
+     * Android blocks the Accessibility switch of an app from a website. App info shows "Allow restricted settings"
+     * only after the user has tapped the blocked switch, so the order of these steps matters.
+     */
+    private fun LinearLayout.addRestrictedSteps() {
+        val stage = prefs.restrictedStage
+        addView(setupDetail(getString(R.string.setup_restricted_desc)), lp(bottom = 10))
+        listOf(R.string.setup_restricted_1, R.string.setup_restricted_2, R.string.setup_restricted_3).forEachIndexed { i, res ->
+            addView(TextView(this@MainActivity).apply {
+                text = (if (i < stage) "✓  " else "${i + 1}.  ") + getString(res) +
+                    (if (i == stage && i != 1) samsungHint() else "")
+                textSize = 13.5f
+                setLineSpacing(dp(2f).toFloat(), 1f)
+                setTextColor(when { i < stage -> accentGreen; i == stage -> textPrimary; else -> textMuted })
+                if (i == stage) setTypeface(typeface, Typeface.BOLD)
+            }, lp(bottom = 8))
+        }
+        // The stage goes up when the user leaves for Settings. The new step shows when PhoneDive is open again.
+        when (stage) {
+            0 -> addView(pillButton(getString(R.string.btn_open_accessibility), accentBlue) {
+                prefs.restrictedStage = 1
+                Toast.makeText(this@MainActivity, R.string.setup_restricted_1, Toast.LENGTH_LONG).show()
+                openAccessibilitySettings()
+            })
+            1 -> addView(pillButton(getString(R.string.link_open_app_info), accentBlue) {
+                prefs.restrictedStage = 2
+                Toast.makeText(this@MainActivity, R.string.setup_restricted_2, Toast.LENGTH_LONG).show()
+                openAppInfo()
+            })
+            else -> addView(pillButton(getString(R.string.btn_open_accessibility), accentBlue) { openAccessibilitySettings() })
+        }
+        if (stage > 0) addView(setupLink(getString(
+            if (stage == 1) R.string.setup_restricted_no_menu else R.string.setup_restricted_still_grey
+        )) { prefs.restrictedStage = 0; refresh() }, lp(top = 6))
     }
 
     private fun batteryTipCard() = card().apply {

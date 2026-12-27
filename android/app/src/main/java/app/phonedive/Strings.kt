@@ -2,6 +2,7 @@ package app.phonedive
 
 import android.content.Context
 import android.content.res.Configuration
+import android.content.res.Resources
 import java.util.Locale
 
 /**
@@ -14,6 +15,9 @@ object Strings {
     const val LANG_AR = "ar"
 
     fun normalize(code: String?): String = if (code == LANG_AR) LANG_AR else LANG_EN
+
+    /** The first choice for a new user: Arabic on an Arabic phone, or else English. */
+    fun deviceDefault(): String = normalize(Resources.getSystem().configuration.locales[0].language)
 
     fun isRtl(lang: String): Boolean = normalize(lang) == LANG_AR
 

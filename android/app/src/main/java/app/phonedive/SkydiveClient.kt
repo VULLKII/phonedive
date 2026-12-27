@@ -56,7 +56,8 @@ class SkydiveClient(
     private val onState: (AgentState, String?) -> Unit,
     private val onAgentTranscript: (String) -> Unit,
     private val onError: (String) -> Unit,
-    private val onSessionEnded: () -> Unit,
+    /** The notice tells the user why, or is null when the end was expected. */
+    private val onSessionEnded: (notice: String?) -> Unit,
 ) : LiveSession {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val main = Handler(Looper.getMainLooper())
@@ -78,7 +79,7 @@ class SkydiveClient(
     private var videoSource: VideoSource? = null
     private var videoTrack: VideoTrack? = null
     private var surfaceHelper: org.webrtc.SurfaceTextureHelper? = null
-    private var screenCapturer: org.webrtc.ScreenCapturerAndroid? = null
+    private var screenCapturer: ScreenShareCapturer? = null
     @Volatile private var activeVideoSink: org.webrtc.CapturerObserver? = null
     private var dataChannel: DataChannel? = null
     private var ttsJob: Job? = null
@@ -107,6 +108,9 @@ class SkydiveClient(
     private var sessionJob: Job? = null
     private var framePumpJob: Job? = null
     private var flushJob: Job? = null
+    private var quietJob: Job? = null
+    @Volatile private var usedAtSec = 0.0
+    @Volatile private var heardAtSec = 0.0
     private val frameSignal = Channel<Unit>(Channel.CONFLATED)
 
     private var rejoins = 0
@@ -191,6 +195,7 @@ class SkydiveClient(
             .put("text", words)
             .toString()
         line.moved()
+        usedAtSec = nowSec()
         sendJson(dc, msg)
         L.i(TAG, "skydive: sent typed text (${words.length} chars)")
     }
@@ -222,6 +227,8 @@ class SkydiveClient(
         scope.cancel()
     }
 
+    /** The service and the session can both end a call at once. A second release of the same capture blocks forever. */
+    @Synchronized
     private fun teardownConnection(releaseProjection: Boolean = false) {
         active = false
         activeVideoSink = null
@@ -230,13 +237,13 @@ class SkydiveClient(
         confirmBox = null
         main.post { svc.overlay.hideConfirm() }
         flushJob?.cancel(); flushJob = null
+        quietJob?.cancel(); quietJob = null
         framePumpJob?.cancel(); framePumpJob = null
         ttsJob?.cancel(); ttsJob = null
         sessionMic.reset()
         synchronized(outbox) { outbox.clear() }
         if (releaseProjection) {
-            runCatching { screenCapturer?.stopCapture() }
-            runCatching { screenCapturer?.dispose() }
+            runCatching { screenCapturer?.stop() }
             runCatching { surfaceHelper?.dispose() }
             screenCapturer = null
             surfaceHelper = null
@@ -294,9 +301,10 @@ class SkydiveClient(
                     if (!closed) startCall(lastAnswer ?: "")
                 } else {
                     L.i(TAG, "skydive: fatal error: ${e.message}")
-                    onError(e.message ?: "Skydive disconnected.")
+                    val notice = e.message ?: "Skydive disconnected."
+                    onError(notice)
                     close()
-                    onSessionEnded()
+                    onSessionEnded(notice)
                 }
             }
         }
@@ -313,11 +321,12 @@ class SkydiveClient(
         lastFrameHash = 0L
 
         ensureWebRtcInit()
-        // Reuse existing EglBase across rejoins so the kept ScreenCapturerAndroid stays valid!
+        // Reuse existing EglBase across rejoins so the kept screen capture stays valid!
         val egl = eglBase ?: EglBase.create().also { eglBase = it }
         val adm = JavaAudioDeviceModule.builder(svc.applicationContext)
             .setUseHardwareAcousticEchoCanceler(true)
             .setUseHardwareNoiseSuppressor(true)
+            .setSamplesReadyCallback { if (SkydiveQuiet.isLoud(it.data)) heardAtSec = nowSec() }
             .createAudioDeviceModule()
         audioDeviceModule = adm
 
@@ -499,9 +508,12 @@ class SkydiveClient(
         L.i(TAG, "skydive: WebRTC live (${targetW}x${targetH}, hwStream=$useHardwareStream, rejoins=$rejoins)")
 
         val startedHardware = if (screenCapturer != null) {
-            // Re-attach the preserved 30 FPS ScreenCapturerAndroid to the new PeerConnection's VideoSource.
+            // Re-attach the running capture to the new PeerConnection's VideoSource. The phone may have
+            // turned while the call was down.
+            screenCapturer?.resize(targetW, targetH)
+            vSource.adaptOutputFormat(targetW, targetH, StimeVideoEncoderFactory.MAX_FPS)
             activeVideoSink = vSource.capturerObserver
-            L.i(TAG, "skydive: re-attached preserved 30 FPS ScreenCapturerAndroid (${targetW}x${targetH})")
+            L.i(TAG, "skydive: re-attached running 30 FPS capture (${targetW}x${targetH})")
             true
         } else if (projectionGrant != null) {
             startHardwareScreenCapture(egl, vSource, projectionGrant, targetW, targetH)
@@ -512,11 +524,12 @@ class SkydiveClient(
             if (projectionGrant != null) {
                 onError(uiRes.getString(R.string.share_failed))
                 close()
-                onSessionEnded()
+                onSessionEnded(uiRes.getString(R.string.share_failed))
                 return
             }
             startFramePump(vSource, targetW, targetH)
         }
+        watchForQuiet()
 
         for ((rawMsg, arrival) in incoming) {
             if (!active || closed) break
@@ -524,6 +537,26 @@ class SkydiveClient(
         }
         if (active && !closed) {
             throw partingError() ?: SkydiveAuthException("Skydive disconnected. Start a new session.")
+        }
+    }
+
+    /** Ends a session that nobody uses, so the screen and the microphone do not stay shared by mistake. */
+    private fun watchForQuiet() {
+        usedAtSec = nowSec()
+        quietJob?.cancel()
+        quietJob = scope.launch {
+            while (isActive && active && !closed) {
+                delay(1000)
+                val now = nowSec()
+                if (confirmBox != null || svc.voice.tts.speaking) {
+                    usedAtSec = now
+                } else if (svc.prefs.quietAutoEnd && SkydiveQuiet.isOver(now - usedAtSec, now - heardAtSec)) {
+                    L.i(TAG, "skydive: ended after ${(now - usedAtSec).toInt()}s with no use")
+                    close()
+                    onSessionEnded(uiRes.getString(R.string.quiet_ended))
+                    return@launch
+                }
+            }
         }
     }
 
@@ -544,35 +577,11 @@ class SkydiveClient(
             val helper = org.webrtc.SurfaceTextureHelper.create("PhoneDive-SkydiveScreen", egl.eglBaseContext)
             surfaceHelper = helper
             activeVideoSink = vSource.capturerObserver
-            val capturer = org.webrtc.ScreenCapturerAndroid(
-                permission,
-                object : android.media.projection.MediaProjection.Callback() {
-                    override fun onStop() {
-                        if (!closed) {
-                            L.i(TAG, "skydive: MediaProjection stopped by user/system")
-                            close()
-                            onSessionEnded()
-                        }
-                    }
-
-                    override fun onCapturedContentResize(width: Int, height: Int) {
-                        if (!closed && active && width > 0 && height > 0) {
-                            val (nw, nh) = StimeVideoEncoderFactory.captureSize(width, height)
-                            runCatching {
-                                videoSource?.adaptOutputFormat(nw, nh, StimeVideoEncoderFactory.MAX_FPS)
-                                screenCapturer?.changeCaptureFormat(nw, nh, StimeVideoEncoderFactory.MAX_FPS)
-                            }
-                            synchronized(cursorLock) { cursor = SkydiveCursor(nw, nh) }
-                            viewRevision += 1
-                            changeView(viewRevision, nowSec())
-                        }
-                    }
-                },
-            )
-            capturer.initialize(
-                helper,
-                svc.applicationContext,
-                object : org.webrtc.CapturerObserver {
+            val capturer = ScreenShareCapturer(
+                context = svc.applicationContext,
+                permission = permission,
+                helper = helper,
+                observer = object : org.webrtc.CapturerObserver {
                     override fun onCapturerStarted(success: Boolean) {
                         activeVideoSink?.onCapturerStarted(success)
                     }
@@ -594,15 +603,39 @@ class SkydiveClient(
                         }
                     }
                 },
+                callback = object : android.media.projection.MediaProjection.Callback() {
+                    override fun onStop() {
+                        // This runs on the capture thread, and close() waits for that thread.
+                        main.post {
+                            if (closed) return@post
+                            L.i(TAG, "skydive: MediaProjection stopped by user/system")
+                            close()
+                            onSessionEnded(uiRes.getString(R.string.share_stopped))
+                        }
+                    }
+
+                    // Android also calls this once at the start, with the size that is already in use.
+                    override fun onCapturedContentResize(width: Int, height: Int) {
+                        L.i(TAG, "skydive: captured size ${width}x${height}")
+                        if (closed || !active || width <= 0 || height <= 0) return
+                        val (nw, nh) = StimeVideoEncoderFactory.captureSize(width, height)
+                        if (screenCapturer?.resize(nw, nh) != true) return
+                        videoSource?.adaptOutputFormat(nw, nh, StimeVideoEncoderFactory.MAX_FPS)
+                        synchronized(cursorLock) { cursor = SkydiveCursor(nw, nh) }
+                        viewRevision += 1
+                        changeView(viewRevision, nowSec())
+                    }
+                },
             )
             screenCapturer = capturer
-            capturer.startCapture(targetW, targetH, StimeVideoEncoderFactory.MAX_FPS)
-            L.i(TAG, "skydive: 30 FPS hardware ScreenCapturerAndroid active (${targetW}x${targetH})")
+            vSource.adaptOutputFormat(targetW, targetH, StimeVideoEncoderFactory.MAX_FPS)
+            capturer.start(targetW, targetH)
+            L.i(TAG, "skydive: 30 FPS hardware capture active (${targetW}x${targetH})")
             true
         }.getOrElse { e ->
-            L.w(TAG, "skydive: hardware ScreenCapturerAndroid unavailable (${e.message}); falling back to takeScreenshot")
+            L.w(TAG, "skydive: hardware capture unavailable (${e.message}); falling back to takeScreenshot")
             activeVideoSink = null
-            runCatching { screenCapturer?.dispose() }
+            runCatching { screenCapturer?.stop() }
             runCatching { surfaceHelper?.dispose() }
             screenCapturer = null
             surfaceHelper = null
@@ -795,7 +828,7 @@ class SkydiveClient(
                 L.i(TAG, "skydive: closed (${reason.code})")
                 if (reason.code == "hangup") {
                     close()
-                    onSessionEnded()
+                    onSessionEnded(null)
                     return
                 }
                 val err = partingError() ?: if (reason.code.endsWith("error")) {
@@ -852,7 +885,7 @@ class SkydiveClient(
                 "computer.hangup" -> {
                     if (line.mayHangUp()) {
                         close()
-                        onSessionEnded()
+                        onSessionEnded(null)
                         return
                     }
                 }
@@ -867,6 +900,7 @@ class SkydiveClient(
                 "computer.ink" -> {
                     val text = SkydiveReply.text(body)
                     if (text != null && active) {
+                        usedAtSec = nowSec()
                         line.said(SkydiveReply.kind(body, text) == SkydiveReply.Kind.QUESTION)
                         if (text != fragments.lastOrNull()) fragments += text
                         val combined = fragments.joinToString("\n").take(2048)
@@ -928,6 +962,7 @@ class SkydiveClient(
                                         if (isDrag) movedAtSec = nowSec()
                                         if (ok) {
                                             strikes = 0
+                                            usedAtSec = nowSec()
                                             line.moved()
                                             if (isDrag) {
                                                 val next = actions.getOrNull(index + 1)?.optJSONObject("command")

@@ -1,5 +1,7 @@
 package app.phonedive
 
+import android.content.Context
+import android.content.pm.PackageInstaller
 import android.os.Build
 import android.text.InputType
 import android.util.Log
@@ -247,6 +249,19 @@ enum class AccessGuide {
             else -> GALAXY_RECENT
         }
     }
+}
+
+/**
+ * Android blocks the Accessibility switch of an app that came from a browser or a file manager.
+ * The app cannot read if the user has allowed it already (Android keeps that state private).
+ */
+object RestrictedSettings {
+    fun mayBlock(context: Context): Boolean = runCatching {
+        blockedSource(context.packageManager.getInstallSourceInfo(context.packageName).packageSource)
+    }.getOrDefault(false)
+
+    fun blockedSource(source: Int): Boolean =
+        source == PackageInstaller.PACKAGE_SOURCE_DOWNLOADED_FILE || source == PackageInstaller.PACKAGE_SOURCE_LOCAL_FILE
 }
 
 /**

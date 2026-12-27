@@ -82,6 +82,13 @@ class JoyrideCoreTest {
         assertEquals(AccessGuide.GALAXY_16, AccessGuide.select("SAMSUNG", "samsung", 36))
     }
 
+    @Test fun websiteInstallNeedsTheRestrictedGuide() {
+        assertTrue(RestrictedSettings.blockedSource(android.content.pm.PackageInstaller.PACKAGE_SOURCE_DOWNLOADED_FILE))
+        assertTrue(RestrictedSettings.blockedSource(android.content.pm.PackageInstaller.PACKAGE_SOURCE_LOCAL_FILE))
+        assertFalse(RestrictedSettings.blockedSource(android.content.pm.PackageInstaller.PACKAGE_SOURCE_STORE))
+        assertFalse(RestrictedSettings.blockedSource(android.content.pm.PackageInstaller.PACKAGE_SOURCE_UNSPECIFIED))
+    }
+
     @Test fun stimeFramesInjectsSeiBeforeH264SliceAndCaptureSizeIsEven() {
         val (pw, ph) = StimeVideoEncoderFactory.captureSize(1080, 2400)
         assertEquals(540, pw)

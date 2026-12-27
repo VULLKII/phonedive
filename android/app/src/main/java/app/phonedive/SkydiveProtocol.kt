@@ -636,6 +636,27 @@ data class SkydiveConfirmRequest(val id: String, val text: String) {
     }
 }
 
+/** When an open session counts as forgotten: 2 minutes with no use, and no voice in the last 10 seconds. */
+object SkydiveQuiet {
+    private const val LIMIT_SEC = 120.0
+    private const val VOICE_SEC = 10.0
+    private const val LOUD_RMS = 700.0
+
+    fun isOver(unusedSec: Double, silentSec: Double): Boolean = unusedSec >= LIMIT_SEC && silentSec >= VOICE_SEC
+
+    /** [pcm] is 16-bit little-endian sound from the microphone. */
+    fun isLoud(pcm: ByteArray): Boolean {
+        val count = pcm.size / 2
+        if (count == 0) return false
+        var sum = 0.0
+        for (i in 0 until count) {
+            val s = ((pcm[2 * i + 1].toInt() shl 8) or (pcm[2 * i].toInt() and 0xFF)).toDouble()
+            sum += s * s
+        }
+        return sum / count > LOUD_RMS * LOUD_RMS
+    }
+}
+
 class SkydiveCallLine {
     var waiting: Boolean = false
         private set

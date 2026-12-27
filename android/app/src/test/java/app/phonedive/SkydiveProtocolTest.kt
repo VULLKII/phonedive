@@ -184,4 +184,20 @@ class SkydiveProtocolTest {
         val shot = SkydiveCursor(720, 1280).decode(JSONObject("""{"type":"computer.hotkey","keys":["screenshot"]}"""), 1.0)
         assertEquals(SkydiveCommand.Action(SkydiveAction.Screenshot), shot)
     }
+
+    @Test
+    fun quietSessionEnds() {
+        assertFalse(SkydiveQuiet.isOver(119.0, 119.0))
+        assertTrue(SkydiveQuiet.isOver(120.0, 120.0))
+        assertFalse(SkydiveQuiet.isOver(125.0, 3.0))
+        assertTrue(SkydiveQuiet.isOver(130.0, 10.0))
+
+        fun tone(level: Int) = ByteArray(960) { i ->
+            val s = if ((i / 2) % 2 == 0) level else -level
+            (if (i % 2 == 0) s else s shr 8).toByte()
+        }
+        assertFalse(SkydiveQuiet.isLoud(ByteArray(0)))
+        assertFalse(SkydiveQuiet.isLoud(tone(120)))
+        assertTrue(SkydiveQuiet.isLoud(tone(3000)))
+    }
 }

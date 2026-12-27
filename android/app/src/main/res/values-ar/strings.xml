@@ -26,25 +26,36 @@
     <string name="setup_title">إعداد PhoneDive</string>
     <string name="setup_step_of">الخطوة %1$d من %2$d</string>
     <string name="setup_step_mic">السماح بالميكروفون</string>
-    <string name="setup_step_ai">ربط نموذج ذكاء اصطناعي</string>
+    <string name="setup_step_ai">اختر الذكاء الاصطناعي</string>
     <string name="setup_step_access">تفعيل التحكم بالهاتف</string>
     <string name="setup_mic_desc">يستمع PhoneDive لأوامرك الصوتية.</string>
     <string name="setup_mic_blocked_desc">الميكروفون متوقف لتطبيق PhoneDive. فعّله من إعدادات التطبيق.</string>
     <string name="btn_allow_mic">السماح بالميكروفون</string>
     <string name="btn_open_app_settings">فتح إعدادات التطبيق</string>
     <string name="link_type_instead">الكتابة بدل التحدث</string>
-    <string name="setup_ai_desc">يعالج ChatGPT طلبًا واحدًا في كل مرة. تحتاج جلسة Skydive المباشرة إلى حساب لديه صلاحية الوصول. قد يظهر اسم Codex عند الدخول. قد تنطبق رسوم وحدود الخطة.</string>
+    <string name="setup_ai_desc">اختر واحدًا. يمكنك تغييره لاحقًا. قد تعرض صفحة دخول ChatGPT اسم Codex.</string>
     <string name="btn_signin_chatgpt">ChatGPT للطلبات المنفردة</string>
     <string name="toast_opening_chatgpt">جاري فتح تسجيل دخول ChatGPT…</string>
     <string name="hint_paste_gemini_key">الصق مفتاح Gemini API</string>
     <string name="btn_save">حفظ</string>
     <string name="link_get_free_gemini_key">احصل على مفتاح مجاني من Google AI Studio ↗</string>
-    <string name="link_use_free_gemini_key">استخدم مفتاح Gemini مجاني بدلاً من ذلك</string>
     <string name="setup_access_desc">عندها سيتمكن PhoneDive من قراءة الشاشة والنقر نيابةً عنك.\n\n1. اضغط على الزر أدناه.\n2. اختر «تحكم PhoneDive».\n3. فعّل المفتاح وسيعود PhoneDive تلقائياً.</string>
     <string name="btn_open_accessibility">فتح إعدادات إمكانية الوصول</string>
-    <string name="setup_restricted_desc">يقوم أندرويد بقفل هذا الخيار للتطبيقات المثبتة خارج متجر Google Play. افتح معلومات التطبيق، اضغط ⋮ في الأعلى، ثم اختر السماح بالإعدادات المقيدة.</string>
+    <string name="setup_restricted_desc">يمنع أندرويد التحكم بالهاتف في البداية لأن PhoneDive ليس من متجر Google Play. تسمح به مرة واحدة فقط:</string>
     <string name="link_open_app_info">فتح معلومات التطبيق</string>
-    <string name="link_switch_grey">هل المفتاح معطّل (رمادي)؟</string>
+    <string name="setup_restricted_1">اضغط على «تحكم PhoneDive». سيرفض أندرويد. اضغط «إغلاق» ثم ارجع إلى هنا.</string>
+    <string name="setup_restricted_2">في معلومات التطبيق، اضغط ⋮ في الأعلى، ثم «السماح بالإعدادات المحظورة». ثم ارجع إلى هنا.</string>
+    <string name="setup_restricted_3">اضغط على «تحكم PhoneDive» مرة أخرى وفعّل المفتاح ثم اضغط «سماح». سيفتح PhoneDive تلقائيًا.</string>
+    <string name="setup_restricted_no_menu">لا أرى ⋮. أعد الخطوة 1</string>
+    <string name="setup_restricted_still_grey">ما زال محظورًا؟ ابدأ من جديد</string>
+    <string name="setup_samsung_hint">على هاتف سامسونج، افتح «التطبيقات المثبتة» أولًا.</string>
+    <string name="setup_ai_chatgpt_about">يتحدث معك ويرى شاشتك. سجّل الدخول بخطة ChatGPT تتضمن Skydive، مثل Pro.</string>
+    <string name="setup_ai_free">مجاني</string>
+    <string name="setup_ai_gemini_about">يتحدث معك ويرى شاشتك. يحتاج إلى مفتاح مجاني من Google دون بطاقة بنكية.</string>
+    <string name="setup_key_refused">لا تقبل Google هذا المفتاح. انسخ المفتاح كاملًا مرة أخرى.</string>
+    <string name="setup_ai_more">خيارات أخرى</string>
+    <string name="setup_ai_single">ChatGPT، طلب واحد في كل مرة</string>
+    <string name="setup_ai_single_about">يعمل دون Skydive. تنطبق حدود خطتك.</string>
 
     <!-- Battery & Shortcut Tips -->
     <string name="battery_tip_title">أبقِ PhoneDive يعمل في الخلفية</string>
@@ -62,7 +73,7 @@
     <!-- Settings Sections -->
     <string name="section_app_language">لغة التطبيق</string>
     <string name="label_app_language">لغة الواجهة</string>
-    <string name="hint_app_language_en">واجهة التطبيق بالإنجليزية (الافتراضي).</string>
+    <string name="hint_app_language_en">واجهة التطبيق بالإنجليزية.</string>
     <string name="hint_app_language_ar">واجهة التطبيق بالعربية مع اتجاه من اليمين إلى اليسار.</string>
     <string name="lang_english">English</string>
     <string name="lang_arabic">العربية</string>
@@ -214,7 +225,6 @@
     <string name="cap_brain">الإشعارات والحافظة</string>
     <string name="cap_fast_capture">التقاط شاشة سريع 30 إطار/ث (MediaProjection)</string>
     <string name="hint_fast_capture">مشاركة شاشة اختيارية عبر المعالج الرسومي لكل المزوّدين (~5 مللي ثانية بدون وميض). يستخدمها Skydive تلقائياً.</string>
-    <string name="setup_access_desc_samsung">على أجهزة سامسونج Galaxy: افتح التطبيقات المثبّتة ← PhoneDive ← فعّل المفتاح العلوي. إذا كان غير مفعّل اضغط بالأسفل للسماح بالإعدادات المقيّدة.</string>
     <string name="hint_speech_languages">لغات النطق (en-US,ar-JO)</string>
     <string name="label_routines">الروتينات</string>
     <string name="hint_name">الاسم</string>
@@ -340,7 +350,6 @@
     <string name="live_medium">متوسط</string>
     <string name="skydive_desktop">دليل Skydive لأجهزة Mac وWindows ↗</string>
     <string name="provider_tag_skydive_webrtc">ChatGPT WebRTC</string>
-    <string name="link_use_skydive">الصوت والشاشة مباشرة مع Skydive</string>
     <string name="skydive_sign_in">ربط ChatGPT لـ Skydive</string>
     <string name="skydive_reconnect">إعادة ربط Skydive</string>
     <string name="skydive_opening">جاري فتح تسجيل دخول ChatGPT لـ Skydive…</string>
@@ -363,12 +372,16 @@
     <string name="test_passed">تم التحقق من النقرة</string>
     <string name="share_cancelled">أُلغيت المشاركة. لم تبدأ جلسة.</string>
     <string name="share_failed">تعذرت مشاركة الشاشة. أوقف أي مشاركة أخرى وحاول مجددًا.</string>
+    <string name="share_stopped">توقفت مشاركة الشاشة فانتهت الجلسة.</string>
+    <string name="quiet_ended">انتهت الجلسة بعد دقيقتين من الهدوء.</string>
     <string name="allow_screens">استخدام لقطات شاشة متقطعة</string>
     <string name="allow_screens_hint">عند البدء من اختصار دون مشاركة مباشرة، يمكن للتطبيق إرسال لقطات شاشة إلى Skydive باستخدام تسهيلات الاستخدام. هل تسمح بذلك لجلسات الاختصار القادمة؟</string>
     <string name="help_preview">معاينة تفاصيل الدعم</string>
     <string name="help_copy">نسخ التفاصيل</string>
     <string name="test_repeat">اختبار النقر</string>
     <string name="test_visible">مرّر حتى يظهر الهدف بالكامل ثم أعد المحاولة.</string>
+    <string name="switch_quiet_auto_end">إنهاء جلسة Skydive الهادئة</string>
+    <string name="hint_quiet_auto_end">بعد دقيقتين دون استخدام تنتهي الجلسة وتتوقف مشاركة الشاشة.</string>
     <string name="switch_yolo_mode">وضع YOLO (تخطي التأكيدات)</string>
     <string name="hint_yolo_mode">تنفيذ جميع الأوامر مباشرة دون إظهار نافذة التأكيد (نعم/لا).</string>
     <string name="badge_yolo">YOLO</string>
