@@ -34,13 +34,18 @@ public enum L10n {
 
     public static let defaultLanguageCode = AppLanguage.english.rawValue
 
+    /// The first choice for a new user: Arabic on an Arabic phone, or else English.
+    public static var deviceLanguageCode: String {
+        Locale.preferredLanguages.first?.hasPrefix("ar") == true ? AppLanguage.arabic.rawValue : defaultLanguageCode
+    }
+
     private static var defaults: UserDefaults {
         appGroupSuite.flatMap { UserDefaults(suiteName: $0) } ?? .standard
     }
 
     /// The saved interface language code. The default is `"en"`.
     public static func currentLanguageCode() -> String {
-        AppLanguage.from(code: defaults.string(forKey: languageKey)).rawValue
+        AppLanguage.from(code: defaults.string(forKey: languageKey) ?? deviceLanguageCode).rawValue
     }
 
     public static func save(languageCode: String) {

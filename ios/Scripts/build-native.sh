@@ -96,9 +96,9 @@ patch('Vendor/idevice/idevice/src/remote_pairing/rp_pairing_file.rs', [
 patch('Vendor/idevice/idevice/src/remote_pairing/responder.rs', [
     ('use rsa::signature::SignerMut as _;', 'use ed25519_dalek::Signer as _;'),
     ('    inner: R,\n    host_info: PairableHostInfo,',
-     '    inner: R,\n    pending_code: Option<Zeroizing<String>>,\n    pub setup_stage: &\'static str,\n    host_info: PairableHostInfo,'),
+     '    inner: R,\n    pending_code: Option<Zeroizing<String>>,\n    pub setup_stage: &\'static str,\n    pinless: bool,\n    host_info: PairableHostInfo,'),
     ('            sequence_number: 0,',
-     '            pending_code: None,\n            setup_stage: "pair_setup",\n            sequence_number: 0,'),
+     '            pending_code: None,\n            setup_stage: "pair_setup",\n            pinless: false,\n            sequence_number: 0,'),
     ('    pub fn new(inner: R, host_info: PairableHostInfo) -> Self {',
      '''    pub fn new_code() -> Zeroizing<String> {
         Zeroizing::new(format!("{:06}", rand::rng().random_range(0..1_000_000)))
@@ -109,7 +109,17 @@ patch('Vendor/idevice/idevice/src/remote_pairing/responder.rs', [
         self
     }
 
+    /// iOS 27 Settings asks the owner to approve, and then uses this fixed code by itself.
+    /// The code proves nothing, so the caller must accept connections from this device only.
+    pub const PINLESS_CODE: &str = "000000";
+
+    pub fn pinless(mut self) -> Self {
+        self.pinless = true;
+        self.with_code(Zeroizing::new(Self::PINLESS_CODE.to_string()))
+    }
+
     pub fn new(inner: R, host_info: PairableHostInfo) -> Self {'''),
+    ('"allowsPinlessPairing": false,', '"allowsPinlessPairing": self.pinless,'),
     ('let pin = format!("{:06}", rand::rng().random_range(0..1_000_000));',
      'let pin = self.pending_code.take().unwrap_or_else(Self::new_code);'),
     ('deliver_pin_before_m2(pin, pin_callback,',
@@ -234,10 +244,65 @@ patch('Rust/DeviceHubFFI/src/protocol.rs', [
         );'''),
     ('    emitter.listener_ready(port)?;',
      '''    emitter.listener_ready(port)?;
-    let code = PairableHost::<RpPairingSocket<TcpStream>>::new_code();
-    emitter.pairing_code(code.to_string())?;'''),
+    // Settings needs no typed code. This event tells the app that the iPhone is listed there.
+    emitter.pairing_code(PairableHost::<RpPairingSocket<TcpStream>>::PINLESS_CODE.to_string())?;'''),
+    ('''    let (stream, _) = listener.accept().await.map_err(|_| {
+        PublicFailure::new(
+            "pairing_listener_accept_failed",
+            "pairing_listener",
+            true,
+            "Unable to accept the device pairing connection.",
+        )
+    })?;''',
+     '''    let stream = loop {
+        let (stream, peer) = listener.accept().await.map_err(|_| {
+            PublicFailure::new(
+                "pairing_listener_accept_failed",
+                "pairing_listener",
+                true,
+                "Unable to accept the device pairing connection.",
+            )
+        })?;
+        // Other devices on the Wi-Fi can see the listener, and no code protects it.
+        if is_this_device(peer) {
+            break stream;
+        }
+    };'''),
+    ('fn bind_pairing_listener(port: u16)',
+     '''/// True when `peer` is an address of this device. Only such an address can be bound.
+fn is_this_device(peer: SocketAddr) -> bool {
+    let local = match peer {
+        SocketAddr::V6(v6) => match v6.ip().to_ipv4_mapped() {
+            Some(v4) => SocketAddr::from((v4, 0)),
+            None => SocketAddr::V6(SocketAddrV6::new(*v6.ip(), 0, 0, v6.scope_id())),
+        },
+        SocketAddr::V4(v4) => SocketAddr::from((*v4.ip(), 0)),
+    };
+    std::net::UdpSocket::bind(local).is_ok()
+}
+
+#[cfg(test)]
+mod pairing_peer_tests {
+    use super::is_this_device;
+
+    #[test]
+    fn only_this_device_may_pair() {
+        for (peer, expected) in [
+            ("127.0.0.1:5000", true),
+            ("[::1]:5000", true),
+            ("[::ffff:127.0.0.1]:5000", true),
+            ("192.0.2.10:5000", false),
+            ("[::ffff:192.0.2.10]:5000", false),
+            ("[2001:db8::10]:5000", false),
+        ] {
+            assert_eq!(is_this_device(peer.parse().unwrap()), expected, "{peer}");
+        }
+    }
+}
+
+fn bind_pairing_listener(port: u16)'''),
     ('let mut host = PairableHost::new(socket, host_info);',
-     'let mut host = PairableHost::new(socket, host_info).with_code(code);'),
+     'let mut host = PairableHost::new(socket, host_info).pinless();'),
     ('    let persist_gate = persistence.clone();',
      '''    let persist_gate = persistence.clone();
     let save_error = std::sync::Arc::new(std::sync::OnceLock::new());

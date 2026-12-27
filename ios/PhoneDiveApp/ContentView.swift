@@ -21,6 +21,7 @@ struct ContentView: View {
     @State private var showLogs = false
     @State private var authBusy = false
     @State private var authStatus = ""
+    @State private var checkingKey = false
     @State private var skydiveAuthBusy = false
     @State private var skydiveAuthStatus = ""
     @State private var refreshingModels = false
@@ -35,6 +36,7 @@ struct ContentView: View {
     @State private var inlineGeminiKey = ""
     @State private var micDenied = AVAudioApplication.shared.recordPermission == .denied
     @State private var showKeyEntry = false
+    @State private var showMoreAI = false
     @State private var showOtherLanguage = false
     @State private var openRouterKeyDraft = ""
     @State private var openRouterPick: OpenRouterPickTarget?
@@ -260,63 +262,47 @@ struct ContentView: View {
                 setupLinkButton(t("setup.type_instead")) { agent.prefs.micMode = .type }
             case .ai:
                 setupDetail(t("setup.ai.detail"))
-                setupPrimaryButton(authBusy ? t("setup.opening") : t("setup.sign_in_chatgpt")) {
-                    Task {
-                        authBusy = true
-                        authStatus = ""
-                        do {
-                            _ = try await agent.chatGptAuth.signIn(newAccount: false)
-                            agent.prefs.provider = .chatgpt
-                        } catch {
-                            authStatus = error.localizedDescription
-                        }
-                        authBusy = false
-                    }
+                aiChoice(.skydive, name: "ChatGPT", detail: t("setup.ai.chatgpt_about"), busy: skydiveAuthBusy) {
+                    skydiveAuthBusy = true
+                    defer { skydiveAuthBusy = false }
+                    try await agent.skydiveAuth.signIn(newAccount: false)
+                    agent.prefs.provider = .skydive
                 }
-                .disabled(authBusy)
-                if !authStatus.isEmpty {
-                    Text(authStatus).font(.caption).foregroundStyle(accentRed)
+                aiChoice(.geminiLive, name: "Google Gemini", badge: t("setup.ai.free"), detail: t("setup.ai.gemini_about")) {
+                    withAnimation(.snappy) { showKeyEntry.toggle() }
                 }
                 if showKeyEntry {
-                    HStack(spacing: 8) {
-                        secureField(t("setup.paste_gemini"), text: $inlineGeminiKey)
-                        Button(t("common.save")) {
-                            let k = inlineGeminiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-                            guard !k.isEmpty else { return }
-                            agent.prefs.geminiKey = k
-                            inlineGeminiKey = ""
-                            if !agent.prefs.hasActiveCredentials {
-                                agent.prefs.provider = .geminiLive
-                            }
-                        }
-                        .font(.caption.weight(.bold))
-                        .padding(.horizontal, 14).padding(.vertical, 10)
-                        .background(accentBlue, in: RoundedRectangle(cornerRadius: 10))
-                        .foregroundStyle(.white)
-                    }
                     setupLinkButton(t("setup.get_key")) {
                         if let url = URL(string: "https://aistudio.google.com/apikey") {
                             UIApplication.shared.open(url)
                         }
                     }
-                } else {
-                    setupLinkButton(t("setup.use_skydive")) {
-                        Task {
-                            skydiveAuthBusy = true
-                            authStatus = ""
-                            do {
-                                try await agent.skydiveAuth.signIn(newAccount: false)
-                                agent.prefs.provider = .skydive
-                            } catch {
-                                authStatus = error.localizedDescription
-                            }
-                            skydiveAuthBusy = false
+                    HStack(spacing: 8) {
+                        secureField(t("setup.paste_gemini"), text: $inlineGeminiKey)
+                        Button(t("common.save")) {
+                            let k = inlineGeminiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !k.isEmpty else { return }
+                            saveSetupKey(k)
                         }
+                        .disabled(checkingKey)
+                        .font(.caption.weight(.bold))
+                        .padding(.horizontal, 14).padding(.vertical, 10)
+                        .background(accentBlue, in: RoundedRectangle(cornerRadius: 10))
+                        .foregroundStyle(.white)
                     }
-                    .disabled(skydiveAuthBusy)
-                    setupLinkButton(t("setup.use_gemini")) {
-                        withAnimation(.snappy) { showKeyEntry = true }
+                }
+                if !authStatus.isEmpty {
+                    Text(authStatus).font(.caption).foregroundStyle(accentRed)
+                }
+                if showMoreAI {
+                    aiChoice(.chatgpt, name: t("setup.ai.single"), detail: t("setup.ai.single_about"), busy: authBusy) {
+                        authBusy = true
+                        defer { authBusy = false }
+                        _ = try await agent.chatGptAuth.signIn(newAccount: false)
+                        agent.prefs.provider = .chatgpt
                     }
+                } else {
+                    setupLinkButton(t("setup.ai.more")) { withAnimation(.snappy) { showMoreAI = true } }
                 }
             case .pairing:
                 setupDetail(t("setup.pair.detail"))
@@ -327,6 +313,73 @@ struct ContentView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(bgField, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(accentBlue.opacity(0.32), lineWidth: 1.2))
+    }
+
+    /// A wrong key would show only later, as a failed first session.
+    private func saveSetupKey(_ key: String) {
+        checkingKey = true
+        authStatus = ""
+        Task {
+            defer { checkingKey = false }
+            guard await !GeminiKey.isRefused(key) else {
+                authStatus = t("setup.key_refused")
+                return
+            }
+            agent.prefs.geminiKey = key
+            inlineGeminiKey = ""
+            if !agent.prefs.hasActiveCredentials { agent.prefs.provider = .geminiLive }
+        }
+    }
+
+    /// One AI to pick. The whole row is the button.
+    private func aiChoice(_ provider: AIProvider, name: String, badge: String? = nil, detail: String, busy: Bool = false,
+                          action: @escaping @MainActor () async throws -> Void) -> some View {
+        Button {
+            Task {
+                authStatus = ""
+                do { try await action() } catch { authStatus = error.localizedDescription }
+            }
+        } label: {
+            HStack(spacing: 12) {
+                provider.icon.resizable().scaledToFit()
+                    .frame(width: 24, height: 24)
+                    .foregroundStyle(accentCyan)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text(name).font(.subheadline.weight(.semibold)).foregroundStyle(textPrimary)
+                        if let badge {
+                            Text(badge)
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(accentGreen)
+                                .padding(.horizontal, 8).padding(.vertical, 2)
+                                .background(accentGreen.opacity(0.14), in: Capsule())
+                        }
+                    }
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(textMuted)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                if busy {
+                    ProgressView()
+                } else {
+                    Image(systemName: "chevron.forward")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(textMuted)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(strokeSubtle, lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(authBusy || skydiveAuthBusy)
     }
 
     private func setupDetail(_ text: String) -> some View {

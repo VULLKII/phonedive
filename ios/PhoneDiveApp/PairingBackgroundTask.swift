@@ -9,14 +9,14 @@ import UIKit
 final class PairingBackgroundTask {
     enum Phase: Int64 {
         case starting = 1
-        case codeShown = 2
+        case listed = 2
         case saving = 3
         case done = 4
 
         var subtitleKey: String {
             switch self {
             case .starting: "pair.bg.starting"
-            case .codeShown: "pair.bg.open_settings"
+            case .listed: "pair.bg.open_settings"
             case .saving: "pair.bg.saving"
             case .done: "pair.bg.done"
             }

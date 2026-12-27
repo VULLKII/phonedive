@@ -16,6 +16,19 @@ struct PlannerTurn: Sendable {
     }
 }
 
+enum GeminiKey {
+    /// True only when Google says that the key is wrong. No connection or another error gives false.
+    static func isRefused(_ key: String) async -> Bool {
+        guard key.unicodeScalars.allSatisfy({ ("!"..."~").contains($0) }) else { return true }
+        var request = URLRequest(url: URL(string: "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1")!,
+                                 timeoutInterval: 15)
+        request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let code = (response as? HTTPURLResponse)?.statusCode else { return false }
+        return [400, 401, 403].contains(code) && String(decoding: data, as: UTF8.self).contains("API_KEY")
+    }
+}
+
 struct PlannerError: LocalizedError, Sendable {
     let message: String
     init(_ message: String) { self.message = message }

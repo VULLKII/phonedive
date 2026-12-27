@@ -210,7 +210,7 @@ final class PhoneDivePrefs {
     var appLanguage: AppLanguage {
         didSet { defaults.set(appLanguage.rawValue, forKey: L10n.languageKey) }
     }
-    /// The language of the audio input and of the AI replies: `"en"` (default), `"auto"`, or any BCP-47 code such as `"es"` or `"sv-SE"`.
+    /// The language of the audio input and of the AI replies: `"en"` (default), `"auto"` (default on an Arabic phone), or any BCP-47 code such as `"es"` or `"sv-SE"`.
     var languageMode: String {
         didSet {
             let normalized = VoiceLanguages.normalize(languageMode)
@@ -421,8 +421,9 @@ final class PhoneDivePrefs {
         self.micMode = MicMode(rawValue: d.string(forKey: "mic_mode") ?? "live") ?? .live
         self.followUpSeconds = d.object(forKey: "follow_up_sec") as? Int ?? 20
         self.languages = d.string(forKey: "languages") ?? "en-US,ar-JO"
-        self.appLanguage = AppLanguage.from(code: d.string(forKey: L10n.languageKey))
-        self.languageMode = VoiceLanguages.normalize(d.string(forKey: "language_mode"))
+        self.appLanguage = AppLanguage.from(code: d.string(forKey: L10n.languageKey) ?? L10n.deviceLanguageCode)
+        self.languageMode = VoiceLanguages.normalize(
+            d.string(forKey: "language_mode") ?? (L10n.deviceLanguageCode == AppLanguage.arabic.rawValue ? "auto" : nil))
         self.sttEngine = SttEngine(rawValue: d.string(forKey: "stt_engine") ?? "gemini") ?? .gemini
         self.sttModel = d.string(forKey: "stt_model") ?? "gemini-transcribe-live-1"
         self.pauseMs = d.object(forKey: "pause_ms") as? Int ?? 800

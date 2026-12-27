@@ -12,7 +12,6 @@ import NetworkExtension
 import Observation
 import PhoneProbeCore
 import UIKit
-import UserNotifications
 
 struct ActionOutcome: Sendable {
     let ok: Bool
@@ -130,8 +129,8 @@ final class PhoneController {
     private(set) var initialized = false
     private(set) var devices: [DeviceSummary] = []
     private(set) var pairing = false
+    /// True while Settings lists this app under Developer Mode and waits for the user to approve it.
     private(set) var advertising = false
-    private(set) var pairingCode: String?
     private(set) var connecting = false
     private(set) var inputReady = false
     private(set) var statusMessage = L10n.t("ctrl.preparing")
@@ -513,12 +512,11 @@ final class PhoneController {
         guard !pairing, !hasSession else { return }
         pairing = true
         advertising = false
-        pairingCode = nil
         pairingError = nil
         lastFault = nil
         justPaired = nil
         lastError = nil
-        statusMessage = L10n.t("ctrl.preparing_code")
+        statusMessage = L10n.t("pair.preparing")
         recordTimeline("pair-start")
         // Official iOS 26/27 BGContinuedProcessingTask (with UIBackgroundTask fallback) keeps pairing alive in Settings.
         pairingBackground.begin { [weak self] in
@@ -533,7 +531,7 @@ final class PhoneController {
             var pairedOK = false
             defer {
                 self.pairing = false
-                self.pairingCode = nil
+                self.advertising = false
                 self.pairingBackground.finish(success: pairedOK)
             }
             await self.prepare()
@@ -549,30 +547,20 @@ final class PhoneController {
                     pairingError = L10n.t("fault.pd11.msg")
                     return
                 }
-                let authCenter = UNUserNotificationCenter.current()
                 for try await event in client.pair(PairingRequest()) {
                     guard !Task.isCancelled else { return }
                     switch event {
                     case .advertising:
                         self.advertising = true
+                        self.pairingBackground.update(.listed)
                         self.statusMessage = L10n.t("pair.advertising")
-                    case .waitingForCodeEntry(let code):
-                        let repeated = self.pairingCode == code.displayValue
-                        self.pairingCode = code.displayValue
-                        self.pairingBackground.update(.codeShown)
-                        self.statusMessage = L10n.f("pair.enter_code", code.displayValue)
-                        if repeated {
-                            let content = UNMutableNotificationContent()
-                            content.title = L10n.t("pair.notification_title")
-                            content.body = L10n.f("pair.notification_body", code.displayValue)
-                            let req = UNNotificationRequest(identifier: "phonedive.pair", content: content, trigger: nil)
-                            try? await authCenter.add(req)
-                        }
+                    case .waitingForCodeEntry:
+                        // The native host uses a fixed code that Settings knows. The user approves, and types nothing.
+                        break
                     case .saving:
-                        self.pairingCode = nil
+                        self.advertising = false
                         self.pairingBackground.update(.saving)
                         self.statusMessage = L10n.t("pair.saving")
-                        authCenter.removeDeliveredNotifications(withIdentifiers: ["phonedive.pair"])
                     case .paired(let device):
                         pairedOK = true
                         self.pairingBackground.update(.done)
@@ -585,8 +573,9 @@ final class PhoneController {
                         self.statusMessage = L10n.t("pair.paired_connecting")
                     }
                 }
-                // Connect at once, so the user does not need another tap.
-                if let device = self.justPaired, !Task.isCancelled {
+                // Connect at once, so the user does not need another tap. The first time, iOS asks about the VPN.
+                // The setup explains that question first.
+                if let device = self.justPaired, !self.tunnelProfileMissing, !Task.isCancelled {
                     self.pairing = false
                     _ = await self.connect(to: device)
                 }
@@ -656,7 +645,6 @@ final class PhoneController {
 
     private static func friendlyPairingError(_ error: Error) -> String {
         let text = "\(error) \(error.localizedDescription)".lowercased()
-        if text.contains("incorrect") { return L10n.t("pair.err_wrong_code") }
         if text.contains("timedout") || text.contains("timed out") { return L10n.t("pair.err_timeout") }
         if text.contains("rejected") || text.contains("cancel") { return L10n.t("pair.err_cancelled") }
         return L10n.f("pair.err_generic", error.localizedDescription)
@@ -666,7 +654,7 @@ final class PhoneController {
         pairingTask?.cancel()
         pairingTask = nil
         pairing = false
-        pairingCode = nil
+        advertising = false
         pairingBackground.finish(success: false)
     }
 

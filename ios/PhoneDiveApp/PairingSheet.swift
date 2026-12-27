@@ -2,13 +2,12 @@ import AVFoundation
 import SwiftUI
 import UIKit
 
-/// Guided iPhone control setup: tunnel, one-time pairing, and connection, in order.
+/// Guided iPhone control setup: one-time pairing, tunnel, and connection, in order.
 /// Each step shows its state, and a spinner while it works. The next step starts by itself.
 struct PairingSheet: View {
     @Bindable var agent: PhoneDiveAgent
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
-    @State private var copied = false
     @State private var copiedReport = false
     @State private var showDevModeHelp = false
     @State private var tapTestRunning = false
@@ -63,8 +62,8 @@ struct PairingSheet: View {
                 ScrollView {
                     VStack(spacing: 14) {
                         header
-                        stepCard(1, t("pair.step1"), tunnelSubtitle, tunnelState) { tunnelBody }
-                        stepCard(2, t("pair.step2"), pairSubtitle, pairState) { pairBody }
+                        stepCard(1, t("pair.step_pair"), pairSubtitle, pairState) { pairBody }
+                        stepCard(2, t("pair.step_tunnel"), tunnelSubtitle, tunnelState) { tunnelBody }
                         stepCard(3, t("pair.step3"), connectSubtitle, connectState) { connectBody }
                         if let fault = c.lastFault, !c.isReady { faultCard(fault) }
                         if c.cellularStep != .none { cellularGuideCard }
@@ -91,10 +90,9 @@ struct PairingSheet: View {
                             .padding(14)
                             .diveCard(radius: 18)
                         }
-                        if !paired { devModeHelpTip }
                     }
                     .padding(18)
-                    .animation(.snappy, value: c.pairingCode)
+                    .animation(.snappy, value: c.advertising)
                     .animation(.snappy, value: c.pairing)
                     .animation(.snappy, value: c.hasSession)
                 }
@@ -125,11 +123,6 @@ struct PairingSheet: View {
                 retryTask?.cancel(); retryTask = nil
             }
         }
-        .onChange(of: c.pairingCode) { _, code in
-            if let code, !code.isEmpty {
-                copy(code)
-            }
-        }
         .onChange(of: c.isReady) { _, ready in
             if ready {
                 agent.checkedDevice = c.reachableDevice?.id.rawValue
@@ -146,10 +139,10 @@ struct PairingSheet: View {
         // The first time, iOS shows a VPN question. Wait for the user to read the explanation first.
         let firstTime = c.tunnelProfileMissing
         if !c.tunnelConnected && !c.tunnelBusy && !firstTime { await c.ensureTunnelUp() }
-        if !paired && c.tunnelConnected && !c.pairing && c.pairingError == nil {
-            copied = false
+        // Pairing needs only Wi-Fi and the local network, so it comes before the VPN question.
+        if !paired && !c.pairing && c.pairingError == nil {
             c.startPairing()
-        } else if paired && !c.hasSession && !c.connecting && !c.pairing {
+        } else if paired && c.tunnelConnected && !c.hasSession && !c.connecting && !c.pairing {
             let ok = await c.connect()
             if ok {
                 retryCount = 0
@@ -191,7 +184,7 @@ struct PairingSheet: View {
         .padding(.vertical, 6)
     }
 
-    // MARK: - Step 1: Tunnel
+    // MARK: - Step 2: Tunnel
 
     private var tunnelSubtitle: String {
         switch tunnelState {
@@ -202,7 +195,7 @@ struct PairingSheet: View {
     }
 
     @ViewBuilder private var tunnelBody: some View {
-        if tunnelState == .waiting {
+        if tunnelState == .waiting && paired && !c.pairing {
             Text(t("pair.tunnel_body"))
                 .font(.caption)
                 .foregroundStyle(muted)
@@ -216,72 +209,51 @@ struct PairingSheet: View {
         }
     }
 
-    // MARK: - Step 2: Pairing
+    // MARK: - Step 1: Pairing
 
     private var pairSubtitle: String {
         if let error = c.pairingError, !c.pairing { return error }
         if paired && !c.pairing { return String(format: t("pair.paired_with"), c.devices.first?.name ?? t("pair.this_iphone")) }
-        if c.pairing { return c.pairingCode == nil ? t("ctrl.preparing_code") : t("pair.enter_in_settings") }
+        if c.pairing { return c.advertising ? t("pair.approve_in_settings") : t("pair.preparing") }
         return t("pair.takes_30")
     }
 
     @ViewBuilder private var pairBody: some View {
-        if let code = c.pairingCode, c.pairing {
-            VStack(spacing: 12) {
-                Text(code)
-                    .font(.system(size: 44, weight: .bold, design: .monospaced))
-                    .tracking(8)
-                    .foregroundStyle(ink)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(DivePalette.fieldFill, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(stroke, lineWidth: 1))
-                    .contentTransition(.numericText())
-                    .onTapGesture { copy(code) }
-
-                HStack(spacing: 10) {
-                    secondaryButton(copied ? t("pair.copied_auto") : t("pair.copy_code"), systemImage: copied ? "checkmark" : "doc.on.doc") {
-                        copy(code)
-                    }
-                    primaryButton(t("setup.open_settings"), systemImage: "gearshape.fill") {
-                        c.preparePairingForSettings()
-                        openDeveloperMode()
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: 8) {
+        if c.pairing && c.advertising {
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 10) {
                     instruction(1, t("pair.instr1"))
                     instruction(2, t("pair.instr2"))
                     instruction(3, t("pair.instr3"))
                     instruction(4, t("pair.instr4"))
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                Label(t("pair.stays_awake"), systemImage: "clock")
-                    .font(.caption2)
-                    .foregroundStyle(muted)
-
-                Button(t("common.cancel"), role: .destructive) { c.cancelPairing() }
-                    .font(.caption.weight(.semibold))
+                primaryButton(t("setup.open_settings"), systemImage: "gearshape.fill") {
+                    c.preparePairingForSettings()
+                    openDeveloperMode()
+                }
+                devModeHelpTip
+                HStack {
+                    Label(t("pair.stays_awake"), systemImage: "clock")
+                        .font(.caption2)
+                        .foregroundStyle(muted)
+                    Spacer()
+                    Button(t("common.cancel"), role: .destructive) { c.cancelPairing() }
+                        .font(.caption.weight(.semibold))
+                }
             }
         } else if c.pairing {
-            HStack(spacing: 10) {
-                ProgressView()
-                Text(t("ctrl.preparing_code")).font(.subheadline).foregroundStyle(muted)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            Text(t("pair.local_network"))
+                .font(.subheadline)
+                .foregroundStyle(muted)
+                .fixedSize(horizontal: false, vertical: true)
         } else if !paired || c.pairingError != nil {
-            primaryButton(c.pairingError == nil ? t("pair.get_code") : t("pair.get_new_code"), systemImage: "key.fill") {
-                copied = false
+            primaryButton(t(c.pairingError == nil ? "pair.start" : "pair.try_again"), systemImage: "iphone.gen3") {
                 c.startPairing()
             }
-            .disabled(!c.tunnelConnected)
-            .opacity(c.tunnelConnected ? 1 : 0.5)
         } else {
             HStack {
                 Spacer()
                 Button(t("pair.pair_again")) {
-                    copied = false
                     c.startPairing()
                 }
                 .font(.caption.weight(.semibold))
@@ -544,8 +516,6 @@ struct PairingSheet: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(muted)
         }
-        .padding(16)
-        .diveCard(radius: 22)
     }
 
     // MARK: - Pieces
@@ -612,12 +582,6 @@ struct PairingSheet: View {
             Label(title, systemImage: systemImage)
         }
         .buttonStyle(DiveButtonStyle(.quiet))
-    }
-
-    private func copy(_ code: String) {
-        UIPasteboard.general.string = code
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        withAnimation { copied = true }
     }
 
     /// Opens Settings. iOS has no public link to Developer Mode, so try the private paths first.
