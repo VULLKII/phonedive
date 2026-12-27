@@ -2,6 +2,7 @@ package app.phonedive
 
 import android.content.Context
 import android.content.pm.PackageInstaller
+import android.content.res.Resources
 import android.os.Build
 import android.text.InputType
 import android.util.Log
@@ -259,6 +260,13 @@ object RestrictedSettings {
     fun mayBlock(context: Context): Boolean = runCatching {
         blockedSource(context.packageManager.getInstallSourceInfo(context.packageName).packageSource)
     }.getOrDefault(false)
+
+    /** The words in the Settings app of this phone, such as "Remove setting restrictions" on vivo. */
+    fun menuLabel(context: Context): String = runCatching {
+        val settings = context.createPackageContext("com.android.settings", 0)
+            .createConfigurationContext(Resources.getSystem().configuration).resources
+        settings.getString(settings.getIdentifier("app_restricted_settings_lockscreen_title", "string", "com.android.settings"))
+    }.getOrNull()?.takeIf { it.isNotBlank() } ?: context.getString(R.string.setup_block_menu)
 
     fun blockedSource(source: Int): Boolean =
         source == PackageInstaller.PACKAGE_SOURCE_DOWNLOADED_FILE || source == PackageInstaller.PACKAGE_SOURCE_LOCAL_FILE

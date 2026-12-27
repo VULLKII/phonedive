@@ -757,6 +757,7 @@ class MainActivity : Activity() {
         super.onResume()
         AgentService.onStateChanged = { runOnUiThread { refresh() } }
         memory.load()
+        continueRestriction()
         refresh()
         checkForUpdate()
     }
@@ -1028,8 +1029,9 @@ class MainActivity : Activity() {
             SetupStep.BLOCK -> addBlockStep()
             SetupStep.ACCESS -> {
                 addView(setupDetail(getString(R.string.setup_access_desc) + samsungHint()), lp(bottom = 10))
-                addGuidePicture(R.drawable.guide_switch, R.string.setup_access_desc)
-                addView(pillButton(getString(R.string.btn_open_accessibility), accentBlue) { openAccessibilitySettings() })
+                addView(pillButton(getString(R.string.btn_open_accessibility), accentBlue) { openAccessibilitySettings() }, lp(bottom = 12))
+                addGuidePicture(if (usesVivoPictures()) R.drawable.guide_vivo_switch else R.drawable.guide_switch, R.string.setup_access_desc)
+                addView(setupDetail(getString(R.string.setup_picture_note)).apply { textSize = 11.5f })
                 if (RestrictedSettings.mayBlock(this@MainActivity)) {
                     addView(setupLink(getString(R.string.setup_block_again)) { prefs.restrictedStage = 0; refresh() }, lp(top = 6))
                 }
@@ -1095,30 +1097,41 @@ class MainActivity : Activity() {
         if (AccessGuide.current().isSamsung) "\n\n" + getString(R.string.setup_samsung_hint) else ""
 
     /**
-     * Android blocks the Accessibility switch of an app from a website. App info shows "Allow restricted settings"
-     * only after the user has tapped the blocked switch, so the order of the two parts matters.
+     * Android restricts the Accessibility switch of an app from a website. App info shows the menu that removes the
+     * restriction only after the user has tapped the restricted switch once, so the tap comes first. When the user
+     * comes back from that tap, [continueRestriction] opens App info.
      */
     private fun LinearLayout.addBlockStep() {
-        val tapped = prefs.restrictedStage > 0
-        addView(setupDetail(getString(R.string.setup_block_desc)), lp(bottom = 12))
+        addView(setupDetail(getString(R.string.setup_block_desc)), lp(bottom = 10))
         addView(TextView(this@MainActivity).apply {
-            text = getString(R.string.setup_block_part, if (tapped) 2 else 1)
-            textSize = 12.5f; setTextColor(accentBlueDeep); setTypeface(typeface, Typeface.BOLD)
-        }, lp(bottom = 4))
-        val steps = if (tapped) R.string.setup_block_allow else R.string.setup_block_tap
-        addView(TextView(this@MainActivity).apply {
-            text = getString(steps) + if (tapped) "" else samsungHint()
-            textSize = 14.5f; setLineSpacing(dp(3f).toFloat(), 1f); setTextColor(textPrimary)
-        }, lp(bottom = 10))
-        addGuidePicture(if (tapped) R.drawable.guide_block_allow else R.drawable.guide_block_tap, steps)
-        // The stage goes up when the user leaves for Settings. The next part shows when PhoneDive is open again.
-        addView(pillButton(getString(if (tapped) R.string.link_open_app_info else R.string.btn_open_accessibility), accentBlue) {
-            prefs.restrictedStage = if (tapped) 2 else 1
-            Toast.makeText(this@MainActivity, steps, Toast.LENGTH_LONG).show()
-            if (tapped) openAppInfo() else openAccessibilitySettings()
-        })
-        if (tapped) addView(setupLink(getString(R.string.setup_block_no_menu)) { prefs.restrictedStage = 0; refresh() }, lp(top = 6))
+            text = getString(R.string.setup_block_steps, RestrictedSettings.menuLabel(this@MainActivity))
+            textSize = 14.5f; setLineSpacing(dp(4f).toFloat(), 1f); setTextColor(textPrimary)
+        }, lp(bottom = 12))
+        addView(pillButton(getString(R.string.setup_step_block), accentBlue) {
+            prefs.restrictedStage = 1
+            Toast.makeText(this@MainActivity, R.string.setup_block_toast_tap, Toast.LENGTH_LONG).show()
+            openAccessibilitySettings()
+        }, lp(bottom = 12))
+        val vivo = usesVivoPictures()
+        addGuidePicture(if (vivo) R.drawable.guide_vivo_tap else R.drawable.guide_block_tap, R.string.setup_block_toast_tap)
+        addGuidePicture(if (vivo) R.drawable.guide_vivo_allow else R.drawable.guide_block_allow, R.string.setup_step_block)
+        addView(setupDetail(getString(R.string.setup_picture_note)).apply { textSize = 11.5f })
+        addView(setupLink(getString(R.string.setup_block_skip_tap)) { openRestrictionMenu() }, lp(top = 6))
     }
+
+    private fun continueRestriction() {
+        if (prefs.restrictedStage == 1 && AgentService.instance == null) openRestrictionMenu()
+    }
+
+    private fun openRestrictionMenu() {
+        prefs.restrictedStage = 2
+        Toast.makeText(this, getString(R.string.setup_block_toast_menu, RestrictedSettings.menuLabel(this)), Toast.LENGTH_LONG).show()
+        openAppInfo()
+    }
+
+    /** The vivo pictures are in English. */
+    private fun usesVivoPictures() =
+        android.os.Build.MANUFACTURER.equals("vivo", ignoreCase = true) && prefs.appLanguage == Strings.LANG_EN
 
     /** A marked screenshot of the Settings screen that the user sees next. */
     private fun LinearLayout.addGuidePicture(picture: Int, description: Int) {
@@ -1129,8 +1142,7 @@ class MainActivity : Activity() {
             background = rounded(Color.WHITE, 14f)
             foreground = rounded(Color.TRANSPARENT, 14f, strokeSubtle)
             clipToOutline = true
-        }, lp(bottom = 4))
-        addView(setupDetail(getString(R.string.setup_picture_note)).apply { textSize = 11.5f }, lp(bottom = 10))
+        }, lp(bottom = 8))
     }
 
     /** Asks GitHub for the newest version at most twice a day, or at once when the user asks. */
