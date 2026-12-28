@@ -1,0 +1,95 @@
+name: iOS proof build (unsigned)
+
+# Compiles the untouched iPhone app on GitHub's Xcode 27 machine and
+# packages an unsigned IPA. No signing, no secrets, no release.
+on:
+  push:
+    branches: [ios-proof-build]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-proof-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 90
+    env:
+      RUSTUP_TOOLCHAIN: "1.95.0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 27.2
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app
+          xcodebuild -version
+          sw_vers
+
+      - name: Install build tools
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen --version
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustup target add --toolchain "$RUSTUP_TOOLCHAIN" aarch64-apple-ios aarch64-apple-ios-sim
+          rustc --version
+
+      - name: Fetch pinned native dependency
+        working-directory: ios
+        run: python3 Scripts/bootstrap.py
+
+      - name: Build Rust runtime
+        working-directory: ios
+        run: bash Scripts/build-native.sh
+
+      - name: Fetch WebRTC
+        working-directory: ios
+        run: bash Scripts/prepare-webrtc.sh
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate --spec project.yml
+
+      - name: Build app (unsigned)
+        working-directory: ios
+        run: |
+          set -o pipefail
+          if ! xcodebuild -project PhoneDive.xcodeproj -scheme PhoneDive \
+              -destination 'generic/platform=iOS' -configuration Release \
+              -skipMacroValidation -skipPackagePluginValidation \
+              -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO build > xcodebuild.log 2>&1; then
+            echo "===== errors ====="
+            grep -nE "error:|fatal error|ld: |Undefined symbols|\*\* BUILD" xcodebuild.log | head -150 || true
+            echo "===== last lines ====="
+            tail -60 xcodebuild.log
+            exit 1
+          fi
+          tail -5 xcodebuild.log
+
+      - name: Package unsigned IPA
+        working-directory: ios
+        run: |
+          python3 Scripts/package-unsigned.py
+          ls -la .build/PhoneDive-unsigned.ipa
+          cat .build/SHA256SUMS
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: PhoneDive-unsigned
+          path: |
+            ios/.build/PhoneDive-unsigned.ipa
+            ios/.build/SHA256SUMS
+          if-no-files-found: error
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log
+          path: ios/xcodebuild.log
+          if-no-files-found: ignore
