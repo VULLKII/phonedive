@@ -54,6 +54,9 @@ enum ScrollTrajectory {
         let delayMs: Int
     }
 
+    /// One frame of a 60 Hz screen, rounded up. Faster samples share a frame, and iOS can miss the movement.
+    static let frameMs = 17
+
     static func build(
         fromX: Double,
         fromY: Double,
@@ -63,8 +66,8 @@ enum ScrollTrajectory {
         holdEndMs: Int = 0
     ) -> [Waypoint] {
         let isVertical = abs(toY - fromY) > abs(toX - fromX)
-        let steps = max(6, min(18, durationMs / 24))
-        let stepDelay = max(12, durationMs / steps)
+        let steps = max(6, min(90, durationMs / 16))
+        let stepDelay = max(frameMs, durationMs / steps)
         var out: [Waypoint] = []
 
         if isVertical {
@@ -90,18 +93,18 @@ enum ScrollTrajectory {
                     out.append(Waypoint(
                         x: toX,
                         y: slowY + (toY - slowY) * frac,
-                        delayMs: 16
+                        delayMs: frameMs
                     ))
                 }
             }
-            out.append(Waypoint(x: toX, y: toY, delayMs: max(35, holdEndMs)))
+            out.append(Waypoint(x: toX, y: toY, delayMs: max(50, holdEndMs)))
         } else {
             for i in 1...steps {
                 let t = Double(i) / Double(steps)
-                let f = t * (2.0 - t)
+                // A constant speed until the lift turns a page. Slowing down lets it spring back.
                 out.append(Waypoint(
-                    x: fromX + (toX - fromX) * f,
-                    y: fromY + (toY - fromY) * f,
+                    x: fromX + (toX - fromX) * t,
+                    y: fromY + (toY - fromY) * t,
                     delayMs: stepDelay
                 ))
             }
@@ -1988,14 +1991,8 @@ final class PhoneController {
 
             case "scroll":
                 let dir = cmd.word ?? "down"
-                let (x1, y1, x2, y2): (Int, Int, Int, Int) = switch dir {
-                case "down": (500, 740, 500, 260)
-                case "up": (500, 260, 500, 740)
-                case "left": (820, 500, 180, 500)
-                case "right": (180, 500, 820, 500)
-                default: (500, 740, 500, 260)
-                }
-                try await performSwipe(session: session, from: pt(x1, y1), to: pt(x2, y2), durationMs: 320)
+                let s = ScrollStroke.points(direction: dir, percent: cmd.nums.first ?? ScrollStroke.page)
+                try await performSwipe(session: session, from: pt(s.x1, s.y1), to: pt(s.x2, s.y2), durationMs: ScrollStroke.durationMs)
                 return ActionOutcome(ok: true, note: "scrolled \(dir)")
 
             case "pinch":
@@ -2214,21 +2211,16 @@ final class PhoneController {
            let found = findElement(named: target, in: obs) {
             return ActionOutcome(ok: true, note: "\"\(found.label)\" is already visible at #\(found.id) (\(found.gridX),\(found.gridY))")
         }
-        let (x1, y1, x2, y2): (Double, Double, Double, Double) = switch direction {
-        case "up": (0.5, 0.28, 0.5, 0.74)
-        case "left": (0.82, 0.5, 0.18, 0.5)
-        case "right": (0.18, 0.5, 0.82, 0.5)
-        default: (0.5, 0.74, 0.5, 0.28)
-        }
+        let s = ScrollStroke.points(direction: direction, percent: ScrollStroke.page)
         var lastHash = currentViewportSample()?.visualHash ?? 0
         for step in 1...6 {
             let before = currentViewportSample()
             do {
                 try await performSwipe(
                     session: session,
-                    from: TargetPixelPoint(x: x1 * w, y: y1 * h),
-                    to: TargetPixelPoint(x: x2 * w, y: y2 * h),
-                    durationMs: 300
+                    from: TargetPixelPoint(x: Double(s.x1) / 1000 * w, y: Double(s.y1) / 1000 * h),
+                    to: TargetPixelPoint(x: Double(s.x2) / 1000 * w, y: Double(s.y2) / 1000 * h),
+                    durationMs: ScrollStroke.durationMs
                 )
             } catch {
                 return ActionOutcome(ok: false, note: "scroll_until swipe error: \(error.localizedDescription)")
@@ -2833,6 +2825,7 @@ final class PhoneController {
         holdStartMs: Int = 0,
         holdEndMs: Int = 0
     ) async throws {
+        let holdStartMs = max(ScrollTrajectory.frameMs, holdStartMs)
         let waypoints = ScrollTrajectory.build(
             fromX: from.x,
             fromY: from.y,

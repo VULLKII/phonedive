@@ -17,6 +17,28 @@ struct LiveControlTests {
             fingerprint: 1, imageBase64: nil, somAnnotated: false, hasNativeUITree: native)
     }
 
+    @Test func scrollTurnsAFullScreenVideo() {
+        #expect(Grammar.parse("scroll down")?.nums == [70])
+        #expect(Grammar.parse("scroll up half")?.nums == [27])
+        #expect(Grammar.parse("scroll right little")?.word == "right")
+        #expect(Grammar.parse("scroll down lots") == nil)
+        let down = ScrollStroke.points(direction: "down", percent: 70)
+        #expect(down == (500, 850, 500, 150))
+        #expect(ScrollStroke.points(direction: "up", percent: 70) == (500, 150, 500, 850))
+        // The page on the right comes when the finger moves left.
+        #expect(ScrollStroke.points(direction: "right", percent: 70) == (850, 500, 150, 500))
+        #expect(ScrollStroke.points(direction: "left", percent: 70) == (150, 500, 850, 500))
+    }
+
+    @Test func quickSwipesTurnAPageAndSlowOrEdgeSwipesStay() {
+        #expect(Grammar.parse("swipe 500 700 500 250")?.nums == [500, 840, 500, 120, 220])
+        #expect(Grammar.parse("swipe 500 300 500 750 200")?.nums == [500, 160, 500, 880, 200])
+        #expect(Grammar.parse("swipe 500 700 500 250 600")?.nums == [500, 700, 500, 250, 600])
+        #expect(Grammar.parse("swipe 500 990 500 400")?.nums == [500, 990, 500, 400, 220])
+        #expect(Grammar.parse("swipe 500 5 500 600")?.nums == [500, 5, 500, 600, 220])
+        #expect(Grammar.parse("swipe 800 500 200 500")?.nums == [800, 500, 200, 500, 220])
+    }
+
     @Test func targetSelection() throws {
         #expect(screen(["Play", "Play"]).uniqueTarget("Play") == nil)
         #expect(screen(["Playlists", "Play Next"]).uniqueTarget("Play") == nil)

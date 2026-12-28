@@ -53,6 +53,36 @@ struct Cmd: Equatable, Sendable {
     ]
 }
 
+/// The finger path of a scroll, on the 0...1000 grid. Distances and timing follow Mobile Dive.
+enum ScrollStroke {
+    static let page = 70
+    static let amounts = ["little": 9, "half": 27, "page": page]
+    static let durationMs = 160
+
+    /// The direction names the content to show, so the finger moves the other way.
+    static func points(direction: String, percent: Int) -> (x1: Int, y1: Int, x2: Int, y2: Int) {
+        let far = percent * 5
+        let ahead = direction != "up" && direction != "left"
+        let from = ahead ? 500 + far : 500 - far, to = 1000 - from
+        return direction == "left" || direction == "right" ? (from, 500, to, 500) : (500, from, 500, to)
+    }
+
+    /// The finger rests before it lifts, so a full-screen post or video turns only past the middle.
+    /// A quick swipe across much of the screen means the next one, so it becomes long enough.
+    /// A swipe from the top or bottom edge belongs to iOS and stays the same.
+    static func stretched(_ nums: [Int]) -> [Int] {
+        guard nums.count >= 4 else { return nums }
+        let (x1, y1, x2, y2) = (nums[0], nums[1], nums[2], nums[3]), ms = nums.count > 4 ? nums[4] : 220
+        let way = y2 - y1
+        guard ms < 300, (80...920).contains(y1), (400..<720).contains(abs(way)), abs(way) > 2 * abs(x2 - x1) else {
+            return [x1, y1, x2, y2, ms]
+        }
+        let up = way < 0, start = up ? y1 : 1000 - y1
+        let end = max(start - 720, 120), begin = min(max(start, end + 720), 850)
+        return up ? [x1, begin, x2, end, ms] : [x1, 1000 - begin, x2, 1000 - end, ms]
+    }
+}
+
 enum Grammar {
     private static let aliases: [String: String] = [
         "click": "tap", "press": "tap", "touch": "tap", "select": "tap",
@@ -220,7 +250,7 @@ enum Grammar {
             return nil
         case "swipe":
             guard words.isEmpty && quotes.isEmpty && (nums.count == 4 || nums.count == 5) else { return nil }
-            return Cmd(verb: verb, nums: Array(nums.prefix(5)), raw: s)
+            return Cmd(verb: verb, nums: ScrollStroke.stretched(nums), raw: s)
         case "stroke":
             guard let coords = parseCoordNums(rest), coords.count >= 4, coords.count <= 256, coords.count % 2 == 0 else {
                 return nil
@@ -233,9 +263,11 @@ enum Grammar {
             }
             return Cmd(verb: "circle", nums: coords, raw: s)
         case "scroll":
-            guard quotes.isEmpty && nums.isEmpty && words.count <= 1 else { return nil }
+            guard quotes.isEmpty && nums.isEmpty && words.count <= 2 else { return nil }
             let dir = words.first?.text.lowercased() ?? "down"
-            return ["down", "up", "left", "right"].contains(dir) ? Cmd(verb: verb, ref: ref, word: dir, raw: s) : nil
+            guard ["down", "up", "left", "right"].contains(dir),
+                  let percent = words.count < 2 ? ScrollStroke.page : ScrollStroke.amounts[words[1].text.lowercased()] else { return nil }
+            return Cmd(verb: verb, ref: ref, nums: [percent], word: dir, raw: s)
         case "pinch":
             guard quotes.isEmpty && (nums.isEmpty || nums.count == 2) && words.count <= 1 else { return nil }
             let mode = words.first?.text.lowercased() ?? "out"

@@ -169,7 +169,8 @@ public enum ModelPrompts {
         Valid syntax ONLY (never add prose or explanations):
         - Launch & compound (FASTEST): open "App" | open "App" -> "Tab" | appsearch "App" -> "query" | search "query" | scroll_until "target" [down|up|left|right] | wait_for "target" [ms]
         - Teleports: settings "wifi|bluetooth|display|sound|battery|storage|notifications|location|language|keyboard|accessibility|vpn|about" | maps "query" | navigate "place" | yt "query" | appstore "query" | websearch "query" | whatsapp "phone_or_contact" ["msg"] | sms "number" ["body"] | mail "to" ["subj"] ["body"] | call "number" | shortcut "Name" | url "https://..."
-        - UI gestures & canvas drawing: tap #N|"Label"|X Y | long #N|"Label"|X Y | double #N|"Label"|X Y | drag #A #B|X1 Y1 X2 Y2 | swipe X1 Y1 X2 Y2 [MS] | stroke X1 Y1 X2 Y2 [X3 Y3 ...] | circle CX CY R [RY] | scroll down|up|left|right
+        - UI gestures & canvas drawing: tap #N|"Label"|X Y | long #N|"Label"|X Y | double #N|"Label"|X Y | drag #A #B|X1 Y1 X2 Y2 | swipe X1 Y1 X2 Y2 [MS] | stroke X1 Y1 X2 Y2 [X3 Y3 ...] | circle CX CY R [RY] | scroll down|up|left|right [little|half|page]
+          scroll names the content to show: right = the next Home Screen page. page (default) = the next full-screen post or video (Reels, TikTok, Shorts); half or little = move a list less
         - Text & keys: type "text" [#N | -> "Field"] | replace "text" [#N | -> "Field"] | type_enter "text" [#N | -> "Field"] | key clear|backspace|delete|select_all|copy|paste|undo|tab|enter|escape | enter | hide_keyboard | set_clip "text"
         - System: back | home | recents | spotlight | notifications | quicksettings
         """
@@ -304,7 +305,8 @@ public enum ModelPrompts {
           tap #N | tap "Label" | tap X Y         element #N, text label, or 0-1000 visual coordinate
           long #N | long "Label" | long X Y      long press (e.g. message bubble menu)
           double #N | double "Label" | double X Y
-          drag #A #B | drag X1 Y1 X2 Y2 | swipe X1 Y1 X2 Y2 [MS] | scroll down|up|left|right
+          drag #A #B | drag X1 Y1 X2 Y2 | swipe X1 Y1 X2 Y2 [MS] | scroll down|up|left|right [little|half|page]
+          scroll names the content to show: right = the next Home Screen page. page (default) = the next full-screen post or video (Reels, TikTok, Shorts); half or little = move a list less
           stroke X1 Y1 X2 Y2 [X3 Y3 ...]         continuous finger stroke (2-32 pts on 0-1000 canvas)
           circle CX CY R | circle CX CY RX RY    finger-drawn round circle or exact 0-1000 ellipse
           type "text" [#N | -> "Field"] | replace "text" [#N | -> "Field"] | type_enter "text" [#N | -> "Field"]
@@ -384,7 +386,8 @@ public enum ModelPrompts {
         tap #N | tap "Label" | tap X Y         tap element #N, visible text, or 0-1000 grid point
         long #N | long "Label" | long X Y      long press (e.g. on chat message bubble)
         double #N | double "Label" | double X Y
-        drag #A #B | drag X1 Y1 X2 Y2 | swipe X1 Y1 X2 Y2 [MS] | scroll down|up|left|right
+        drag #A #B | drag X1 Y1 X2 Y2 | swipe X1 Y1 X2 Y2 [MS] | scroll down|up|left|right [little|half|page]
+        scroll names the content to show: right = the next Home Screen page. page (default) = the next full-screen post or video (Reels, TikTok, Shorts); half or little = move a list less
         stroke X1 Y1 X2 Y2 [X3 Y3 ...]         continuous smooth finger stroke on a drawing canvas
         circle CX CY R | circle CX CY RX RY    finger-drawn circle (use RY ≈ RX/2 on portrait for round)
         type "text" [#N | -> "Field"]          focus field (optional) and type text
@@ -448,7 +451,8 @@ public enum ModelPrompts {
         whatsapp "phone_or_contact" ["msg"] | sms "number" ["body"] | mail "to" ["subj"] ["body"] | call "number" | shortcut "Name" | url "https://..."
 
         UI, TEXT & CONTROL:
-        tap #N|"Label"|X Y | long #N|"Label"|X Y | double #N|"Label"|X Y | drag #A #B|X1 Y1 X2 Y2 | swipe X1 Y1 X2 Y2 [MS] | stroke X1 Y1 X2 Y2 [X3 Y3 ...] | circle CX CY R [RY] | scroll down|up|left|right
+        tap #N|"Label"|X Y | long #N|"Label"|X Y | double #N|"Label"|X Y | drag #A #B|X1 Y1 X2 Y2 | swipe X1 Y1 X2 Y2 [MS] | stroke X1 Y1 X2 Y2 [X3 Y3 ...] | circle CX CY R [RY] | scroll down|up|left|right [little|half|page]
+        scroll names the content to show: right = the next Home Screen page. page (default) = the next full-screen post or video (Reels, TikTok, Shorts); half or little = move a list less
         type "text" [#N | -> "Field"] | replace "text" [#N | -> "Field"] | type_enter "text" [#N | -> "Field"]
         key clear|backspace|delete|select_all|copy|paste|undo|tab|enter|escape | enter | hide_keyboard
         back | home | recents | spotlight | notifications | quicksettings | set_clip "text" | read_clip | look | wait MS
@@ -516,7 +520,8 @@ public enum ModelPrompts {
         tap #N | tap "Label" | tap X Y         Tap element #N, visible text, or 0-1000 coordinate
         long #N | long "Label" | long X Y      Long press (e.g. message bubble context menu)
         double #N | double "Label" | double X Y
-        drag #A #B | drag X1 Y1 X2 Y2 | swipe X1 Y1 X2 Y2 [MS] | scroll down|up|left|right
+        drag #A #B | drag X1 Y1 X2 Y2 | swipe X1 Y1 X2 Y2 [MS] | scroll down|up|left|right [little|half|page]
+        scroll names the content to show: right = the next Home Screen page. page (default) = the next full-screen post or video (Reels, TikTok, Shorts); half or little = move a list less
         stroke X1 Y1 X2 Y2 [X3 Y3 ...]         Continuous smooth finger stroke on a drawing canvas (2-32 pts)
         circle CX CY R | circle CX CY RX RY    Finger-drawn round circle or exact 0-1000 ellipse (use RY ≈ RX/2 on portrait)
         type "text" [#N | -> "Field"] | replace "text" [#N | -> "Field"] | type_enter "text" [#N | -> "Field"]
