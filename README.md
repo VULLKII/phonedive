@@ -1,33 +1,47 @@
 <div align="center">
-  <img src="docs/assets/phonedive-banner.png" alt="PhoneDive — Free Open-Source Skydive for Android & iOS" width="100%" />
-  <br /><br />
+  <img src="docs/assets/phonedive-banner.png" alt="PhoneDive: free, open-source Skydive for Android and iOS" width="100%" />
+  <h3>Say it or type it. PhoneDive does it on your phone.</h3>
   <p>
-    <a href="https://github.com/tamtom/phonedive/releases/latest"><img src="https://img.shields.io/badge/Download-Latest%20APK-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Download Latest APK" /></a>
-    <a href="https://github.com/tamtom/phonedive/actions/workflows/build-apk.yml"><img src="https://img.shields.io/github/actions/workflow/status/tamtom/phonedive/build-apk.yml?branch=main&label=Android%20Build&style=for-the-badge" alt="Android Build Status" /></a>
+    <a href="https://github.com/tamtom/phonedive/releases/latest"><img src="https://img.shields.io/badge/Android-Download%20APK-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Download the APK for Android" /></a>
+    <a href="https://testflight.apple.com/join/A5Wsd5dq"><img src="https://img.shields.io/badge/iPhone-Join%20TestFlight-007AFF?style=for-the-badge&logo=apple&logoColor=white" alt="Join the TestFlight beta for iPhone" /></a>
+    <a href="https://omartamimi.com/tools/phonedive/?lang=en"><img src="https://img.shields.io/badge/Install%20guide-Step%20by%20step-F59E0B?style=for-the-badge" alt="Read the install guide" /></a>
   </p>
   <p>
-    <img src="https://img.shields.io/badge/Android-11%E2%80%9316%20(Kotlin)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android" />
-    <img src="https://img.shields.io/badge/iOS-27%20(Swift%206%20%2B%20Rust)-007AFF?style=flat-square&logo=apple&logoColor=white" alt="iOS" />
-    <img src="https://img.shields.io/badge/AI%20Providers-8%20Built--in-3B82F6?style=flat-square" alt="8 Providers" />
-    <img src="https://img.shields.io/badge/Voice%20Languages-18%2B%20%26%20Custom-06B6D4?style=flat-square" alt="Languages" />
+    <img src="https://img.shields.io/github/v/release/tamtom/phonedive?style=flat-square&label=Android%20release&color=3DDC84" alt="Latest Android release" />
+    <img src="https://img.shields.io/badge/Android-11%20or%20later-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 11 or later" />
+    <img src="https://img.shields.io/badge/iOS-27%20or%20later-007AFF?style=flat-square&logo=apple&logoColor=white" alt="iOS 27 or later" />
+    <a href="https://github.com/tamtom/phonedive/actions/workflows/build-apk.yml"><img src="https://img.shields.io/github/actions/workflow/status/tamtom/phonedive/build-apk.yml?branch=main&label=Android%20build&style=flat-square" alt="Android build status" /></a>
   </p>
 </div>
 
----
+<table>
+  <tr>
+    <td width="300" align="center"><img src="docs/assets/demo-android.gif" alt="PhoneDive opens Settings on an Android phone, finds Dark theme and turns it on" width="280" /></td>
+    <td>
+      <h3>&ldquo;Open Settings and turn on Dark theme&rdquo;</h3>
+      <p>PhoneDive looks at the screen, taps, types and checks the result. You watch the paper plane do it and can stop it at any time.</p>
+      <ul>
+        <li><b>Works in your apps.</b> It uses the same buttons you do.</li>
+        <li><b>Voice or text.</b> Talk hands-free, or choose Type Only and skip the microphone.</li>
+        <li><b>Your choice of AI.</b> Skydive, Gemini, ChatGPT, OpenAI Realtime, DeepSeek, OpenRouter or Claude.</li>
+        <li><b>You can start free</b> with a <a href="https://omartamimi.com/tools/phonedive/?lang=en#free">Gemini API key</a>.</li>
+      </ul>
+      <p><sub>Real recording at normal speed: Android 14 emulator, DeepSeek Flash, typed request.</sub></p>
+    </td>
+  </tr>
+</table>
 
-**PhoneDive** controls Android phones and iPhones by voice or text. Start with a local tap test, then connect an assistant. The app is open source. Your AI provider may require paid access.
-
-[Download and install page, English and Arabic](https://omartamimi.com/tools/phonedive/) · [Use it free with Gemini Live](https://omartamimi.com/tools/phonedive/#free) · [Test and measure phone control](docs/phone-control-checks.md)
+<img src="docs/assets/screenshots.webp" alt="Four PhoneDive screens: the iPhone home screen, the list of 8 AI options, a tap on the Dark theme switch, and the question before it deletes an alarm" width="100%" />
 
 ## Highlights
 
-- **Real-Time Screen & Voice Control:** Full-duplex live audio + visual grounding with event-driven settle detection (waits for animations to finish instead of hardcoded sleeps), numbered Set-of-Marks (`#N`), split-screen awareness, and sub-second direct app launch.
-- **8 AI options.** ChatGPT handles individual requests. Skydive uses live screen sharing and requires eligible access. You can select the other providers in Settings. Cross-provider backup is off for new users.
-- **Hardware Echo Cancellation (AEC) & 0-LLM Instant Commands:** Android 13+ native hardware AEC lets you talk over YouTube videos or TTS replies without headphones. Instant 0ms voice commands (*"stop"*, *"wait / hold on"*, *"continue"*, *"be quiet"*, *"talk to me"*, *"close this app"*, *"close all apps"*, *"what are you doing?"*, *"split screen with YouTube and Calculator"*) run locally with zero LLM calls.
-- **Universal Voice & UI Languages:**
-  - **Voice & AI Language:** English (default), Auto-detect (no mid-reply language mixing), 16+ built-in global presets (Arabic, Spanish, French, German, Italian, Portuguese, Turkish, Russian, Hindi, Urdu, Chinese, Japanese, Korean, Indonesian, Dutch, Polish), plus any custom BCP-47 code.
-  - **App UI Language:** English (default) & Arabic (`العربية`) with instant runtime switching and full RTL/LTR layout support.
-- **Local tools and confirmations.** Run shortcuts, calculations and routines locally. When PhoneDive requests confirmation, silence declines the action. Detection depends on the provider and available screen information. Supervise sensitive tasks and stop before entering private details.
+- **Live voice and screen.** The Live options hear you and see your screen at the same time. PhoneDive waits for each screen to settle before the next tap.
+- **Instant commands.** *"Stop"*, *"wait"*, *"continue"*, *"be quiet"*, *"close this app"* and more run on the phone, without an AI call.
+- **Talk over a video.** On Android 13 and later, echo cancellation lets PhoneDive hear you while YouTube plays.
+- **18+ voice languages.** Pick one, use Auto-detect, or add your own BCP-47 code. The app itself is in English and Arabic.
+- **Asks before sensitive steps.** When PhoneDive asks for confirmation, silence means no. Detection depends on the AI and on what the screen shows, so watch sensitive tasks and stop before you enter private details.
+
+The app is open source. Your AI provider may charge for access. [Test and measure phone control](docs/phone-control-checks.md)
 
 ---
 
@@ -64,7 +78,7 @@
 
 #### Option A: Download Prebuilt APK
 1. Open **[Latest Release](https://github.com/tamtom/phonedive/releases/latest)** on your Android phone and install `PhoneDive.apk`.
-2. Enable phone control, test one tap, then connect an assistant. Choose Type Only to skip microphone access. Published APKs may still have an older setup flow.
+2. Enable phone control, test one tap, then connect an assistant. Choose Type Only to skip microphone access.
 
 #### Option B: Build from Source
 ```bash
@@ -124,7 +138,7 @@ See [ios/README.md](ios/README.md) for detailed iOS build options and [docs/term
 ```text
 phonedive/
 ├── .github/   # GitHub Actions CI & signed APK Release workflow
-├── android/   # Kotlin Android app (AccessibilityService, AEC, Split-Screen, Vision/SoM, 7 providers)
+├── android/   # Kotlin Android app (AccessibilityService, AEC, Split-Screen, Vision/SoM, 8 AI options)
 ├── ios/       # Swift 6 iOS app, Live Activity widget, loopback tunnel & Rust idevice FFI
 ├── bridge/    # Optional localhost bridge for your own Claude Code CLI login
 ├── docs/      # Parity matrix, Termux guide & brand assets
