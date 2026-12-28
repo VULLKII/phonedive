@@ -42,9 +42,12 @@ struct StartPhoneDiveIntent: AudioRecordingIntent, AudioPlaybackIntent, LiveActi
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        if await PhoneDiveAgent.shared.toggleFromCurrentApp() { return .result() }
-        if systemContext.currentMode.canContinueInForeground { try await continueInForeground(alwaysConfirm: false) }
-        PhoneDiveIntentBridge.shared.requestStart()
+        let done = await PhoneDiveAgent.shared.toggleFromCurrentApp()
+        if !done {
+            if systemContext.currentMode.canContinueInForeground { try await continueInForeground(alwaysConfirm: false) }
+            PhoneDiveIntentBridge.shared.requestStart()
+        }
+        await PhoneDiveAgent.shared.settleRecordingIntent(willStart: !done)
         return .result()
     }
 }

@@ -1691,6 +1691,21 @@ final class PhoneDiveAgent {
         updateLiveActivity(detail: detail, confirm: confirm, immediate: immediateIsland)
     }
 
+    /// iOS stops the app when an `AudioRecordingIntent` returns with active audio and no Live Activity.
+    /// After a stop, the audio must be off. When the session starts later or needs the setup first, an activity
+    /// must show already. It goes away again if no session follows.
+    func settleRecordingIntent(willStart: Bool) async {
+        if !willStart, !sessionActive {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            return
+        }
+        await liveActivityBox.startOrUpdate(state: makeContentState(detail: nil, confirm: nil))
+        Task {
+            repeat { try? await Task.sleep(for: .seconds(3)) } while starting
+            if !sessionActive { endLiveActivity() }
+        }
+    }
+
     private func startLiveActivity() {
         let state = makeContentState(detail: nil, confirm: nil)
         let box = liveActivityBox

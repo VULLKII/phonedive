@@ -145,6 +145,16 @@ patch('Vendor/idevice/idevice/src/remote_pairing/responder.rs', [
      '        self.setup_stage = "pair_setup_saving";\n        persist_pairing_around_m6(&verified_peer,'),
 ])
 
+# The owner chooses the name of the iPhone. A space at the end or a hidden character (emoji, Arabic text) is
+# normal there, but each later check rejects it and ends the pairing. Clean it before the first check.
+patch('Rust/DeviceHubFFI/src/lib.rs', [('mod abi;', 'mod abi;\n#[path = "device-text.rs"]\nmod device_text;')])
+patch('Rust/DeviceHubFFI/src/model.rs', [
+    ('            display_name: peer.peer.name.clone(),',
+     '            display_name: crate::device_text::clean(&peer.peer.name, MAX_DISPLAY_NAME_BYTES, "iPhone"),'),
+    ('            product_type: peer.peer.model.clone(),',
+     '            product_type: crate::device_text::clean(&peer.peer.model, MAX_MODEL_BYTES, "iPhone"),'),
+])
+
 # Preserve shorter HID holds for snappy touch response (matches Mobile Dive 20 ms tap hold).
 patch('Vendor/idevice/idevice/src/services/core_device/hid.rs', [
     ('crate::time::sleep(std::time::Duration::from_millis(50)).await;',
@@ -541,7 +551,7 @@ after = 'features = ["ring", "remote_pairing", "tunnel_tcp_stack", "display_stre
 assert s.count(before) == 1, 'Expected idevice features line in DeviceHubFFI/Cargo.toml'
 p.write_text(s.replace(before, after, 1))
 PY
-cp "$project_root/Patches/pair-setup.rs" "$project_root/Patches/phone-ddi.rs" Rust/DeviceHubFFI/src/
+cp "$project_root/Patches/device-text.rs" "$project_root/Patches/pair-setup.rs" "$project_root/Patches/phone-ddi.rs" Rust/DeviceHubFFI/src/
 printf '\ninclude!("phone-ddi.rs");\n' >> Rust/DeviceHubFFI/src/protocol.rs
 bash Scripts/build-protocol-xcframework.sh
 rsync -a Rust/Artifacts/DeviceHubFFI.xcframework/ ../devicehub/Rust/Artifacts/DeviceHubFFI.xcframework/

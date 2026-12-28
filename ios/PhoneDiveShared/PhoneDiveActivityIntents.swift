@@ -36,9 +36,12 @@ public struct StartPhoneDiveControlIntent: AudioRecordingIntent, AudioPlaybackIn
     @MainActor
     public func perform() async throws -> some IntentResult {
         #if !PHONE_WIDGET
-        if await PhoneDiveAgent.shared.toggleFromCurrentApp() { return .result() }
-        if systemContext.currentMode.canContinueInForeground { try await continueInForeground(alwaysConfirm: false) }
-        PhoneDiveActivityActions.dispatch("start")
+        let done = await PhoneDiveAgent.shared.toggleFromCurrentApp()
+        if !done {
+            if systemContext.currentMode.canContinueInForeground { try await continueInForeground(alwaysConfirm: false) }
+            PhoneDiveActivityActions.dispatch("start")
+        }
+        await PhoneDiveAgent.shared.settleRecordingIntent(willStart: !done)
         #endif
         return .result()
     }
@@ -77,6 +80,9 @@ public struct PhoneDiveListenIntent: AudioRecordingIntent, LiveActivityIntent {
     @MainActor
     public func perform() async throws -> some IntentResult {
         PhoneDiveActivityActions.dispatch("listen")
+        #if !PHONE_WIDGET
+        await PhoneDiveAgent.shared.settleRecordingIntent(willStart: true)
+        #endif
         return .result()
     }
 }
