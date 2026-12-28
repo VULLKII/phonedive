@@ -1,0 +1,23 @@
+name: Runner probe
+
+# Tells apart "no Mac machines for this account" from "the Xcode 27 machine is busy".
+on:
+  push:
+    branches: [ios-proof-build]
+    paths: [".github/workflows/probe-runner.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos-26:
+    runs-on: macos-26
+    timeout-minutes: 5
+    steps:
+      - run: sw_vers && xcodebuild -version
+  xcode-27:
+    runs-on: xcode-27
+    timeout-minutes: 5
+    steps:
+      - run: sw_vers && xcodebuild -version && ls /Applications | grep -i xcode
